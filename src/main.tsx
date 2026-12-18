@@ -3,11 +3,14 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import {
   applyAccentColor,
+  capturePriorInstallState,
   loadAccentColorPreference,
   loadAppZoomPreference,
   loadThemePreference,
 } from "./lib/preferences";
 import "./styles/globals.css";
+
+capturePriorInstallState();
 
 const prefersDark =
   typeof window.matchMedia === "function" &&

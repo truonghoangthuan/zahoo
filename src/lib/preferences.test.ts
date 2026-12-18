@@ -3,8 +3,13 @@ import {
   ACCENT_PRESETS,
   DEFAULT_ACCENT_COLOR,
   applyAccentColor,
+  capturePriorInstallState,
+  hadPriorInstallState,
   loadAccentColorPreference,
+  loadLastSeenVersion,
   saveAccentColorPreference,
+  saveLastSeenVersion,
+  shouldAutoShowWhatsNew,
 } from "./preferences";
 
 function createMemoryStorage(): Storage {
@@ -73,5 +78,81 @@ describe("accent color preferences", () => {
 
     applyAccentColor("green", fakeRoot);
     expect(attrs.has("data-accent")).toBe(false);
+  });
+});
+
+describe("post-update What's New version trigger", () => {
+  const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+
+  beforeEach(() => {
+    (globalThis as { localStorage?: Storage }).localStorage = createMemoryStorage();
+  });
+
+  afterEach(() => {
+    if (prevStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = prevStorage;
+    }
+  });
+
+  it("round-trips last seen version and detects prior install state", () => {
+    expect(loadLastSeenVersion()).toBeNull();
+    expect(capturePriorInstallState()).toBe(false);
+    expect(hadPriorInstallState()).toBe(false);
+
+    localStorage.setItem("bloop:dark-mode", "dark");
+    expect(capturePriorInstallState()).toBe(true);
+    expect(hadPriorInstallState()).toBe(true);
+
+    saveLastSeenVersion("1.3.0");
+    expect(loadLastSeenVersion()).toBe("1.3.0");
+  });
+
+  it("evaluates shouldAutoShowWhatsNew for fresh install, pre-1.3.0 upgrade, normal upgrade, same version, and missing notes", () => {
+    expect(
+      shouldAutoShowWhatsNew({
+        currentVersion: "1.3.0",
+        lastSeenVersion: null,
+        hadPriorInstall: false,
+        hasReleaseNotes: true,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldAutoShowWhatsNew({
+        currentVersion: "1.3.0",
+        lastSeenVersion: null,
+        hadPriorInstall: true,
+        hasReleaseNotes: true,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldAutoShowWhatsNew({
+        currentVersion: "1.3.0",
+        lastSeenVersion: "1.2.0",
+        hadPriorInstall: true,
+        hasReleaseNotes: true,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldAutoShowWhatsNew({
+        currentVersion: "1.3.0",
+        lastSeenVersion: "1.3.0",
+        hadPriorInstall: true,
+        hasReleaseNotes: true,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldAutoShowWhatsNew({
+        currentVersion: "1.3.0",
+        lastSeenVersion: "1.2.0",
+        hadPriorInstall: true,
+        hasReleaseNotes: false,
+      })
+    ).toBe(false);
   });
 });

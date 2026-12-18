@@ -124,6 +124,67 @@ const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bloop:sidebar-collapsed";
 const COMPOSER_FORMATTING_OPEN_STORAGE_KEY = "bloop:composer-formatting-open";
 const ACCENT_COLOR_STORAGE_KEY = "bloop:accent-color";
+const LAST_SEEN_VERSION_STORAGE_KEY = "bloop:last-seen-version";
+
+let priorInstallDetected = false;
+
+export function capturePriorInstallState(): boolean {
+  if (typeof localStorage === "undefined") {
+    priorInstallDetected = false;
+    return false;
+  }
+  try {
+    let found = false;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("bloop:") && k !== LAST_SEEN_VERSION_STORAGE_KEY) {
+        found = true;
+        break;
+      }
+    }
+    priorInstallDetected = found;
+    return found;
+  } catch {
+    priorInstallDetected = false;
+    return false;
+  }
+}
+
+export function hadPriorInstallState(): boolean {
+  return priorInstallDetected;
+}
+
+export function loadLastSeenVersion(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_SEEN_VERSION_STORAGE_KEY);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSeenVersion(version: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LAST_SEEN_VERSION_STORAGE_KEY, version);
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function shouldAutoShowWhatsNew(opts: {
+  currentVersion: string;
+  lastSeenVersion: string | null;
+  hadPriorInstall: boolean;
+  hasReleaseNotes: boolean;
+}): boolean {
+  if (!opts.hasReleaseNotes) return false;
+  if (opts.lastSeenVersion === null) {
+    return opts.hadPriorInstall;
+  }
+  return opts.lastSeenVersion !== opts.currentVersion;
+}
 
 export type AccentColorId = "green" | "blue" | "purple" | "rose" | "amber" | "cyan";
 
