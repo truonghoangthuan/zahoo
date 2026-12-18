@@ -211,6 +211,43 @@ describe("BugReportModal", () => {
     expect(titleInput!.props.value).toBe("My typed title");
     expect(descInput!.props.value).toBe("My detailed reproduction steps.");
   });
+
+  it("allows 120-character emoji titles without UTF-16 maxLength truncation", async () => {
+    const harness = setupHookHarness();
+    const { BugReportModal: Modal } = await import("./BugReportModal");
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const render = () => {
+      harness.resetCursor();
+      return Modal({ onSubmit, onClose: () => {} });
+    };
+
+    let tree = render();
+    let titleInput: { props: Record<string, unknown> } | undefined;
+    let descInput: { props: Record<string, unknown> } | undefined;
+    let form: { props: Record<string, unknown> } | undefined;
+    walk(tree, (el) => {
+      if (el.type === "input") titleInput = el;
+      if (el.type === "textarea") descInput = el;
+      if (el.type === "form") form = el;
+    });
+
+    expect(titleInput!.props.maxLength).toBeUndefined();
+    expect(descInput!.props.maxLength).toBeUndefined();
+
+    const emojiTitle = "😀".repeat(120);
+    (titleInput!.props.onChange as (e: unknown) => void)({
+      target: { value: emojiTitle },
+    });
+    (descInput!.props.onChange as (e: unknown) => void)({
+      target: { value: "Valid description with emoji 🎉." },
+    });
+    tree = render();
+    walk(tree, (el) => {
+      if (el.type === "form") form = el;
+    });
+    await controlsSubmit(form!);
+    expect(onSubmit).toHaveBeenCalledWith(emojiTitle, "Valid description with emoji 🎉.");
+  });
 });
 
 async function controlsSubmit(form: { props: Record<string, unknown> }) {

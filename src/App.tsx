@@ -337,7 +337,6 @@ export function App() {
 
   useEffect(() => {
     if (!user || whatsNewCheckedRef.current) return;
-    whatsNewCheckedRef.current = true;
     const lastSeen = loadLastSeenVersion();
     const shouldShow = shouldAutoShowWhatsNew({
       currentVersion: __APP_VERSION__,
@@ -345,10 +344,15 @@ export function App() {
       hadPriorInstall: hadPriorInstallState(),
       hasReleaseNotes: currentReleaseNotes !== null,
     });
-    if (shouldShow && activeModal === null) {
+    if (shouldShow) {
+      if (activeModal !== null) return;
+      whatsNewCheckedRef.current = true;
       setActiveModal("whats_new");
-    } else if (!shouldShow && lastSeen !== __APP_VERSION__) {
-      saveLastSeenVersion(__APP_VERSION__);
+    } else {
+      whatsNewCheckedRef.current = true;
+      if (lastSeen !== __APP_VERSION__) {
+        saveLastSeenVersion(__APP_VERSION__);
+      }
     }
   }, [user, currentReleaseNotes, activeModal, setActiveModal]);
 

@@ -7,6 +7,25 @@ use crate::supabase::{BugReportRow, SupabaseClient, SupabaseError};
 
 pub const BUG_REPORT_MAX_PER_HOUR: usize = 10;
 
+pub fn classify_bug_report_response(
+    status: reqwest::StatusCode,
+    text: &str,
+) -> Result<(), SupabaseError> {
+    if is_auth_error(status.as_u16(), text) {
+        return Err(SupabaseError::AuthRejected("JWT expired or unauthorized"));
+    }
+    if text.contains("BUG_REPORT_RATE_LIMITED") {
+        return Err(SupabaseError::Forbidden("BUG_REPORT_RATE_LIMITED"));
+    }
+    if status == reqwest::StatusCode::FORBIDDEN || text.contains("42501") {
+        return Err(SupabaseError::Forbidden("permission denied"));
+    }
+    if !status.is_success() {
+        return Err(SupabaseError::InvalidResponse);
+    }
+    Ok(())
+}
+
 impl SupabaseClient {
     pub async fn insert_bug_report(
         &self,
@@ -57,18 +76,7 @@ impl SupabaseClient {
                 &[("Prefer", "return=minimal")],
             )
             .await?;
-        if is_auth_error(status.as_u16(), &text) {
-            return Err(SupabaseError::AuthRejected("JWT expired or unauthorized"));
-        }
-        if status == reqwest::StatusCode::FORBIDDEN
-            || text.contains("42501")
-            || text.contains("BUG_REPORT_RATE_LIMITED")
-        {
-            return Err(SupabaseError::Forbidden("BUG_REPORT_RATE_LIMITED"));
-        }
-        if !status.is_success() {
-            return Err(SupabaseError::InvalidResponse);
-        }
+        classify_bug_report_response(status, &text)?;
         Ok(now)
     }
 }

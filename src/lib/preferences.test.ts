@@ -7,6 +7,7 @@ import {
   hadPriorInstallState,
   loadAccentColorPreference,
   loadLastSeenVersion,
+  markInitialInstallSeenIfFresh,
   saveAccentColorPreference,
   saveLastSeenVersion,
   shouldAutoShowWhatsNew,
@@ -154,5 +155,17 @@ describe("post-update What's New version trigger", () => {
         hasReleaseNotes: false,
       })
     ).toBe(false);
+  });
+
+  it("persists current version on fresh install before first sign-in so restarts do not trigger What's New", () => {
+    capturePriorInstallState();
+    markInitialInstallSeenIfFresh("1.3.0");
+    expect(loadLastSeenVersion()).toBe("1.3.0");
+
+    localStorage.clear();
+    localStorage.setItem("bloop:dark-mode", "dark");
+    capturePriorInstallState();
+    markInitialInstallSeenIfFresh("1.3.0");
+    expect(loadLastSeenVersion()).toBeNull();
   });
 });

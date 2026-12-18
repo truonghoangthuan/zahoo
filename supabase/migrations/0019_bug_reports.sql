@@ -32,12 +32,14 @@ AS $$
 DECLARE
   recent_count integer;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(NEW.reporter_id::text, 0));
+
   SELECT count(*) INTO recent_count
   FROM public.bug_reports
   WHERE reporter_id = NEW.reporter_id
     AND created_at >= now() - interval '1 hour';
 
-  IF recent_count >= 10 THEN
+  IF recent_count > 10 THEN
     RAISE EXCEPTION 'BUG_REPORT_RATE_LIMITED'
       USING ERRCODE = '42501';
   END IF;
@@ -48,6 +50,6 @@ $$;
 
 DROP TRIGGER IF EXISTS trg_bug_reports_rate_limit ON public.bug_reports;
 CREATE TRIGGER trg_bug_reports_rate_limit
-  BEFORE INSERT ON public.bug_reports
+  AFTER INSERT ON public.bug_reports
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_bug_report_rate_limit();

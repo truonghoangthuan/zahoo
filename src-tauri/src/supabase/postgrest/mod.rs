@@ -1,4 +1,4 @@
-mod bug_reports;
+pub mod bug_reports;
 mod conversations;
 mod messages;
 mod phone_drop;

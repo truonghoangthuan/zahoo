@@ -179,3 +179,31 @@ async fn errors_never_leak_tokens_or_report_body() {
     assert!(!err_rate.message.contains(sensitive_title));
     assert!(!err_rate.message.contains(sensitive_desc));
 }
+
+#[test]
+fn classify_bug_report_response_distinguishes_rate_limit_from_generic_forbidden() {
+    use private_talk_lib::supabase::postgrest::bug_reports::classify_bug_report_response;
+    use private_talk_lib::supabase::SupabaseError;
+    use reqwest::StatusCode;
+
+    assert!(matches!(
+        classify_bug_report_response(StatusCode::CREATED, ""),
+        Ok(())
+    ));
+    assert!(matches!(
+        classify_bug_report_response(StatusCode::FORBIDDEN, r#"{"message":"BUG_REPORT_RATE_LIMITED"}"#),
+        Err(SupabaseError::Forbidden("BUG_REPORT_RATE_LIMITED"))
+    ));
+    assert!(matches!(
+        classify_bug_report_response(StatusCode::FORBIDDEN, r#"{"code":"42501","message":"new row violates row-level security policy"}"#),
+        Err(SupabaseError::Forbidden("permission denied"))
+    ));
+    assert!(matches!(
+        classify_bug_report_response(StatusCode::UNAUTHORIZED, "JWT expired"),
+        Err(SupabaseError::AuthRejected(_))
+    ));
+    assert!(matches!(
+        classify_bug_report_response(StatusCode::INTERNAL_SERVER_ERROR, "oops"),
+        Err(SupabaseError::InvalidResponse)
+    ));
+}

@@ -122,14 +122,19 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
                 >
                   Title
                 </label>
-                <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                <span
+                  className={`text-xs tabular-nums ${
+                    Array.from(title.trim()).length > TITLE_MAX
+                      ? "text-[var(--status-alert-text)] font-medium"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                >
                   {Array.from(title).length}/{TITLE_MAX}
                 </span>
               </div>
               <input
                 id={titleInputId}
                 type="text"
-                maxLength={TITLE_MAX}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 disabled={busy}
@@ -146,14 +151,19 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
                 >
                   Description
                 </label>
-                <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                <span
+                  className={`text-xs tabular-nums ${
+                    Array.from(description.trim()).length > DESC_MAX
+                      ? "text-[var(--status-alert-text)] font-medium"
+                      : "text-[var(--text-muted)]"
+                  }`}
+                >
                   {Array.from(description).length}/{DESC_MAX}
                 </span>
               </div>
               <textarea
                 id={descInputId}
                 rows={5}
-                maxLength={DESC_MAX}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 disabled={busy}

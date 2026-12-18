@@ -7,10 +7,14 @@ import {
   loadAccentColorPreference,
   loadAppZoomPreference,
   loadThemePreference,
+  markInitialInstallSeenIfFresh,
 } from "./lib/preferences";
 import "./styles/globals.css";
 
 capturePriorInstallState();
+if (typeof __APP_VERSION__ !== "undefined") {
+  markInitialInstallSeenIfFresh(__APP_VERSION__);
+}
 
 const prefersDark =
   typeof window.matchMedia === "function" &&

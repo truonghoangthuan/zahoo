@@ -173,6 +173,12 @@ export function saveLastSeenVersion(version: string): void {
   }
 }
 
+export function markInitialInstallSeenIfFresh(currentVersion: string): void {
+  if (!priorInstallDetected && loadLastSeenVersion() === null) {
+    saveLastSeenVersion(currentVersion);
+  }
+}
+
 export function shouldAutoShowWhatsNew(opts: {
   currentVersion: string;
   lastSeenVersion: string | null;
