@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod bug_reports;
 pub mod contacts;
 pub mod conversations;
 pub mod dto;

@@ -519,3 +519,7 @@ export interface PhoneDropItemDto {
   width: number | null;
   height: number | null;
 }
+
+export interface BugReportSubmittedDto {
+  submitted_at: string;
+}

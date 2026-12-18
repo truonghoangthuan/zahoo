@@ -14,6 +14,7 @@ import type {
   PhoneDropItemDto,
   PhoneDropPairCreatedDto,
   PhoneDropStatusDto,
+  BugReportSubmittedDto,
   PinnedMessageDto,
   PollStateDto,
   ReactionSummaryDto,
@@ -833,6 +834,10 @@ export const tauriClient = {
 
   onPhoneDropSyncNeeded: (cb: () => void): Promise<UnlistenFn> =>
     listen("phone_drop:sync_needed", () => cb()),
+
+  // Bug Reporting
+  bugReportSubmit: (title: string, description: string) =>
+    invoke<BugReportSubmittedDto>("bug_report_submit", { title, description }),
 };
 
 export function handleExternalLinkClick(

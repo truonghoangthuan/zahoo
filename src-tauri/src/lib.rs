@@ -720,6 +720,7 @@ pub fn run() {
             commands::phone_drop::phone_drop_delete_item,
             commands::phone_drop::phone_drop_copy_image,
             commands::phone_drop::phone_drop_save_image,
+            commands::bug_reports::bug_report_submit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zahoo application");

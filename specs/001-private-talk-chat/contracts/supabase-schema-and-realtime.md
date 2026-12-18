@@ -148,3 +148,8 @@ Subscribed by the Rust Realtime manager upon login:
 13. **Migration `0018_phone_drop_two_way.sql` (`2026-12-18-two-way-phone-drop`)**:
     - Adds `phone_drop_items.sender` (`'phone' | 'desktop'`), updates `expires_at` default to `now() + interval '24 hours'`, adds `idx_phone_drop_items_channel_created`, grants `INSERT` to `authenticated` with `phone_drop_items_insert_own` RLS, sets `REPLICA IDENTITY FULL` on `phone_drop_items` and `phone_drop_channels`, and adds `phone_drop_channels` to `supabase_realtime`.
     - Updates `submit_phone_drop` (24h TTL, 50-item / 40 MiB active cap) and adds `send_phone_drop_from_desktop` (authenticated), `list_phone_drop_items` (delta via `p_known_ids` max 200, inlining ciphertext `<= 131072` bytes), `get_phone_drop_item`, and `unpair_phone_drop` (`anon, authenticated`, write-token verified), all mirrored in `LocalLoopbackStore`.
+
+- **`public.bug_reports` (`0019_bug_reports.sql`)**:
+  - Append-only table (`id`, `reporter_id`, `title` 3–120 trimmed chars, `description` 10–4000 trimmed chars, `app_version`, `os_info`, `created_at`), indexed on `(reporter_id, created_at DESC)`.
+  - RLS enabled; `REVOKE ALL` from `anon, authenticated`; `GRANT INSERT (reporter_id, title, description, app_version, os_info)` to `authenticated`; policy `bug_reports_insert_own` (`reporter_id = auth.uid()`).
+  - `BEFORE INSERT` trigger `trg_bug_reports_rate_limit` (`enforce_bug_report_rate_limit()`) rejects `>= 10` submissions per `reporter_id` in the past hour with `ERRCODE = '42501'` (`BUG_REPORT_RATE_LIMITED`), mirrored in `LocalLoopbackStore::bug_reports`.

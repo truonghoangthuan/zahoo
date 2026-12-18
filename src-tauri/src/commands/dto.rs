@@ -569,3 +569,8 @@ pub struct InitialConversationLoadDto {
     pub pinned_messages: Vec<PinnedMessageDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BugReportSubmittedDto {
+    pub submitted_at: DateTime<Utc>,
+}
+
