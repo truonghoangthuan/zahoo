@@ -95,10 +95,14 @@ import {
   removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
+  applyAccentColor,
+  loadAccentColorPreference,
   loadSidebarCollapsed,
   loadVaultInspectorOpen,
+  saveAccentColorPreference,
   saveSidebarCollapsed,
   saveVaultInspectorOpen,
+  type AccentColorId,
 } from "./lib/preferences";
 import type {
   AvailabilityStatus,
@@ -158,6 +162,9 @@ export function App() {
   // document root's font size so every rem-based Tailwind text/spacing
   // utility across the whole app scales together.
   const [appZoom, setAppZoom] = useState<number>(() => loadAppZoomPreference());
+  const [accentColor, setAccentColor] = useState<AccentColorId>(() =>
+    loadAccentColorPreference()
+  );
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [contactRequests, setContactRequests] = useState<ContactRequestsOverviewDto>({
     incoming: [],
@@ -304,6 +311,11 @@ export function App() {
     document.documentElement.classList.toggle("dark", darkMode);
     saveThemePreference(darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    applyAccentColor(accentColor);
+    saveAccentColorPreference(accentColor);
+  }, [accentColor]);
 
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
@@ -1479,6 +1491,8 @@ export function App() {
         <UserStatusDock
           user={user}
           darkMode={darkMode}
+          accentColor={accentColor}
+          onChangeAccentColor={setAccentColor}
           myAvailability={myAvailability}
           myStatusNote={myStatusNote}
           myStatusExpiresAt={myStatusExpiresAt}
@@ -1492,6 +1506,7 @@ export function App() {
     [
       user,
       darkMode,
+      accentColor,
       myAvailability,
       myStatusNote,
       myStatusExpiresAt,

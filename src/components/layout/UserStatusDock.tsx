@@ -9,6 +9,11 @@ import {
 import type { AvailabilityStatus, UserProfileDto } from "../../lib/types";
 import { getInitials } from "../../lib/formatting";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
+import {
+  ACCENT_PRESETS,
+  DEFAULT_ACCENT_COLOR,
+  type AccentColorId,
+} from "../../lib/preferences";
 
 const SELECTABLE_STATUSES: AvailabilityStatus[] = ["available", "busy", "dnd", "away"];
 
@@ -31,6 +36,8 @@ interface UserStatusDockProps {
     statusNote: string | null,
     expiresAt?: string | null
   ) => Promise<void>;
+  accentColor?: AccentColorId;
+  onChangeAccentColor?: (accent: AccentColorId) => void;
   onToggleDarkMode: () => void;
   onLockSession: () => void;
   onOpenShortcuts: () => void;
@@ -44,6 +51,8 @@ export function UserStatusDock({
   myStatusNote = null,
   myStatusExpiresAt = null,
   onChangePresence,
+  accentColor = DEFAULT_ACCENT_COLOR,
+  onChangeAccentColor,
   onToggleDarkMode,
   onLockSession,
   onOpenShortcuts,
@@ -55,8 +64,11 @@ export function UserStatusDock({
   const [expiryPreset, setExpiryPreset] = useState<StatusExpiryPreset>("never");
   const [savingStatus, setSavingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [accentOpen, setAccentOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const accentPopoverRef = useRef<HTMLDivElement | null>(null);
+  const accentTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -69,6 +81,11 @@ export function UserStatusDock({
   useEscapeLayer({
     active: statusOpen,
     onEscape: () => setStatusOpen(false),
+  });
+
+  useEscapeLayer({
+    active: accentOpen,
+    onEscape: () => setAccentOpen(false),
   });
 
   useEffect(() => {
@@ -91,6 +108,30 @@ export function UserStatusDock({
       window.removeEventListener("blur", onBlur);
     };
   }, [statusOpen]);
+
+  useEffect(() => {
+    if (!accentOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        (accentPopoverRef.current && accentPopoverRef.current.contains(target)) ||
+        (accentTriggerRef.current && accentTriggerRef.current.contains(target))
+      ) {
+        return;
+      }
+      setAccentOpen(false);
+    };
+    const onBlur = () => setAccentOpen(false);
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [accentOpen]);
+
+  const activeAccentPreset =
+    ACCENT_PRESETS.find((p) => p.id === accentColor) ?? ACCENT_PRESETS[0];
 
   const presenceMeta = getPresenceMeta(myAvailability);
   const remainingExpiry = formatStatusExpiryRemaining(myStatusExpiresAt);
@@ -234,11 +275,59 @@ export function UserStatusDock({
         </div>
       )}
 
+      {accentOpen && onChangeAccentColor && (
+        <div
+          ref={accentPopoverRef}
+          role="dialog"
+          aria-label="Accent color"
+          className="animate-slide-up-fade absolute bottom-full left-2.5 right-2.5 mb-2 z-30 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] space-y-2"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              Accent color
+            </span>
+            <span className="text-xs text-[var(--text-muted)]">
+              {activeAccentPreset.label}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1.5">
+            {ACCENT_PRESETS.map((preset) => {
+              const active = preset.id === accentColor;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onChangeAccentColor(preset.id)}
+                  aria-label={preset.label}
+                  aria-pressed={active}
+                  title={preset.label}
+                  style={{ backgroundColor: preset.swatch }}
+                  className={`ui-focus-ring w-7 h-7 rounded-full flex items-center justify-center transition-transform ${
+                    active
+                      ? "ring-2 ring-offset-2 ring-offset-[var(--bg-surface-elevated)] ring-[var(--focus-ring)] scale-105"
+                      : "hover:scale-105 ring-1 ring-black/15 dark:ring-white/20"
+                  }`}
+                >
+                  {active && <Check className="w-3.5 h-3.5 text-white drop-shadow-xs" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="flex items-center gap-1 min-w-0 flex-1 basis-32">
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => (onChangePresence ? setStatusOpen((v) => !v) : onOpenProfile())}
+          onClick={() => {
+            if (onChangePresence) {
+              setAccentOpen(false);
+              setStatusOpen((v) => !v);
+            } else {
+              onOpenProfile();
+            }
+          }}
           aria-label="Availability status"
           title={`${presenceMeta.label}${myStatusNote ? ` — ${myStatusNote}` : ""}`}
           className="ui-focus-ring relative shrink-0 p-1 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
@@ -301,6 +390,27 @@ export function UserStatusDock({
         >
           {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
+
+        {onChangeAccentColor && (
+          <button
+            ref={accentTriggerRef}
+            type="button"
+            onClick={() => {
+              setStatusOpen(false);
+              setAccentOpen((v) => !v);
+            }}
+            aria-label="Accent color"
+            aria-expanded={accentOpen}
+            title={`Accent color: ${activeAccentPreset.label}`}
+            className="ui-icon-btn-sm"
+          >
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: activeAccentPreset.swatch }}
+              className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+            />
+          </button>
+        )}
 
         <button
           type="button"
