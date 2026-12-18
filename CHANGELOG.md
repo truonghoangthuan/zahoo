@@ -5,6 +5,13 @@ All notable changes to Zahoo are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+### ✨ New
+- **Accent Color**: Choose from 6 curated accent colors right from the sidebar footer, applied across both the main workspace and Lock Screen.
+- **What's New**: Post-update release highlights dialog sourced from `CHANGELOG.md`, also reopenable from Settings.
+- **Bug Reporting**: Authenticated in-app Bug Report modal accessible from the titlebar and Settings.
+
 ## [1.2.0] - 2026-12-18
 
 - feat(phone-drop): upgrade Phone Drop to a two-way 24-hour E2EE chat feed (`phone-drop-v2` AAD), lazy image fetch, server unpair, and a dedicated sidebar conversation

@@ -14,6 +14,7 @@ import type {
   UserProfileDto,
 } from "../../lib/types";
 import { type ComposerSendShortcut, DEFAULT_APP_ZOOM, stepAppZoomLevel, type buildConversationMediaGallery } from "../../lib/ui-polish";
+import type { ReleaseNotes } from "../../lib/changelog";
 
 const MediaLightbox = lazy(() =>
   import("../chat/MediaLightbox").then((m) => ({ default: m.MediaLightbox }))
@@ -50,6 +51,11 @@ const ContactNicknameModal = lazy(() =>
 const PhoneDropModal = lazy(() =>
   import("./PhoneDropModal").then((m) => ({
     default: m.PhoneDropModal,
+  }))
+);
+const WhatsNewModal = lazy(() =>
+  import("./WhatsNewModal").then((m) => ({
+    default: m.WhatsNewModal,
   }))
 );
 
@@ -108,6 +114,9 @@ export interface WorkspaceModalsProps {
   setPhoneDropStatus?: Setter<PhoneDropStatusDto>;
   onPhoneDropPairCreated?: () => void;
   onPhoneDropUnpaired?: () => void;
+  whatsNewNotes?: ReleaseNotes | null;
+  onOpenWhatsNew?: () => void;
+  onCloseWhatsNew?: () => void;
 }
 
 export function WorkspaceModals({
@@ -121,6 +130,7 @@ export function WorkspaceModals({
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
   lightboxMessageId, setLightboxMessageId, galleryItems, spoilerResetVersion,
   phoneDropStatus, setPhoneDropStatus, onPhoneDropPairCreated, onPhoneDropUnpaired,
+  whatsNewNotes, onOpenWhatsNew, onCloseWhatsNew,
 }: WorkspaceModalsProps) {
   return (
       <Suspense fallback={null}>
@@ -143,6 +153,7 @@ export function WorkspaceModals({
           onUnblockUser={handleUnblockUser}
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={handleInstallUpdate}
+          onOpenWhatsNew={onOpenWhatsNew}
           onLogout={handleSignOut}
           quickReactionEmojis={quickReactionEmojis}
           onSetQuickReactions={async (emojis) => {
@@ -203,6 +214,16 @@ export function WorkspaceModals({
 
       {activeModal === "shortcuts" && (
         <KeyboardShortcutsModal onClose={() => setActiveModal(null)} />
+      )}
+
+      {activeModal === "whats_new" && whatsNewNotes && (
+        <WhatsNewModal
+          notes={whatsNewNotes}
+          onClose={() => {
+            if (onCloseWhatsNew) onCloseWhatsNew();
+            else setActiveModal(null);
+          }}
+        />
       )}
 
       {forwardingMessageIds && activeConversation && (

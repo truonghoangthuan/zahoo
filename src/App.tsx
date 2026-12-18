@@ -96,14 +96,23 @@ import {
 } from "./lib/ui-polish";
 import {
   applyAccentColor,
+  hadPriorInstallState,
   loadAccentColorPreference,
+  loadLastSeenVersion,
   loadSidebarCollapsed,
   loadVaultInspectorOpen,
   saveAccentColorPreference,
+  saveLastSeenVersion,
   saveSidebarCollapsed,
   saveVaultInspectorOpen,
+  shouldAutoShowWhatsNew,
   type AccentColorId,
 } from "./lib/preferences";
+import {
+  getLatestReleaseNotes,
+  getReleaseNotesForVersion,
+} from "./lib/changelog";
+import changelogRaw from "../CHANGELOG.md?raw";
 import type {
   AvailabilityStatus,
   ContactDto,
@@ -165,6 +174,15 @@ export function App() {
   const [accentColor, setAccentColor] = useState<AccentColorId>(() =>
     loadAccentColorPreference()
   );
+  const currentReleaseNotes = useMemo(
+    () => getReleaseNotesForVersion(changelogRaw, __APP_VERSION__),
+    []
+  );
+  const manualReleaseNotes = useMemo(
+    () => currentReleaseNotes ?? getLatestReleaseNotes(changelogRaw),
+    [currentReleaseNotes]
+  );
+  const whatsNewCheckedRef = useRef(false);
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [contactRequests, setContactRequests] = useState<ContactRequestsOverviewDto>({
     incoming: [],
@@ -316,6 +334,23 @@ export function App() {
     applyAccentColor(accentColor);
     saveAccentColorPreference(accentColor);
   }, [accentColor]);
+
+  useEffect(() => {
+    if (!user || whatsNewCheckedRef.current) return;
+    whatsNewCheckedRef.current = true;
+    const lastSeen = loadLastSeenVersion();
+    const shouldShow = shouldAutoShowWhatsNew({
+      currentVersion: __APP_VERSION__,
+      lastSeenVersion: lastSeen,
+      hadPriorInstall: hadPriorInstallState(),
+      hasReleaseNotes: currentReleaseNotes !== null,
+    });
+    if (shouldShow && activeModal === null) {
+      setActiveModal("whats_new");
+    } else if (!shouldShow && lastSeen !== __APP_VERSION__) {
+      saveLastSeenVersion(__APP_VERSION__);
+    }
+  }, [user, currentReleaseNotes, activeModal, setActiveModal]);
 
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
@@ -2283,6 +2318,12 @@ export function App() {
         }}
         onPhoneDropUnpaired={() => {
           setPhoneDropItems([]);
+        }}
+        whatsNewNotes={manualReleaseNotes}
+        onOpenWhatsNew={manualReleaseNotes ? () => setActiveModal("whats_new") : undefined}
+        onCloseWhatsNew={() => {
+          saveLastSeenVersion(__APP_VERSION__);
+          setActiveModal(null);
         }}
       />
 
