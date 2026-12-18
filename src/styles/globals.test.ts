@@ -86,4 +86,28 @@ describe("globals.css Batch 1 design-system contract", () => {
     const componentsLayer = css.match(/@layer\s+components\s*\{[\s\S]*\}/)?.[0] ?? "";
     expect(componentsLayer).toMatch(/\.ui-btn-sm\s*\{[^}]*min-height:\s*1\.75rem;/s);
   });
+
+  it("defines light and dark accent override blocks for all 5 non-default presets", () => {
+    const requiredVars = [
+      "--bg-bubble",
+      "--accent-primary",
+      "--accent-primary-hover",
+      "--accent-text",
+      "--focus-ring",
+    ];
+    for (const id of ["blue", "purple", "rose", "amber", "cyan"]) {
+      const lightMatch = css.match(
+        new RegExp(`html\\[data-accent="${id}"\\]\\s*\\{([\\s\\S]*?)\\}`)
+      );
+      const darkMatch = css.match(
+        new RegExp(`html\\.dark\\[data-accent="${id}"\\]\\s*\\{([\\s\\S]*?)\\}`)
+      );
+      expect(lightMatch, `missing html[data-accent="${id}"]`).not.toBeNull();
+      expect(darkMatch, `missing html.dark[data-accent="${id}"]`).not.toBeNull();
+      for (const v of requiredVars) {
+        expect(lightMatch![1]).toContain(v);
+        expect(darkMatch![1]).toContain(v);
+      }
+    }
+  });
 });

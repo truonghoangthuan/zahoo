@@ -123,6 +123,61 @@ const APP_ZOOM_STORAGE_KEY = "bloop:app-zoom-level";
 const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bloop:sidebar-collapsed";
 const COMPOSER_FORMATTING_OPEN_STORAGE_KEY = "bloop:composer-formatting-open";
+const ACCENT_COLOR_STORAGE_KEY = "bloop:accent-color";
+
+export type AccentColorId = "green" | "blue" | "purple" | "rose" | "amber" | "cyan";
+
+export interface AccentPreset {
+  id: AccentColorId;
+  label: string;
+  swatch: string;
+}
+
+export const DEFAULT_ACCENT_COLOR: AccentColorId = "green";
+
+export const ACCENT_PRESETS: readonly AccentPreset[] = [
+  { id: "green", label: "Green", swatch: "#2D6A57" },
+  { id: "blue", label: "Blue", swatch: "#2563EB" },
+  { id: "purple", label: "Purple", swatch: "#7C3AED" },
+  { id: "rose", label: "Rose", swatch: "#E11D48" },
+  { id: "amber", label: "Amber", swatch: "#D97706" },
+  { id: "cyan", label: "Cyan", swatch: "#0891B2" },
+];
+
+const VALID_ACCENT_IDS = new Set<string>(ACCENT_PRESETS.map((p) => p.id));
+
+export function loadAccentColorPreference(): AccentColorId {
+  if (typeof localStorage === "undefined") return DEFAULT_ACCENT_COLOR;
+  try {
+    const raw = localStorage.getItem(ACCENT_COLOR_STORAGE_KEY);
+    if (raw && VALID_ACCENT_IDS.has(raw)) {
+      return raw as AccentColorId;
+    }
+    return DEFAULT_ACCENT_COLOR;
+  } catch {
+    return DEFAULT_ACCENT_COLOR;
+  }
+}
+
+export function saveAccentColorPreference(accent: AccentColorId): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(ACCENT_COLOR_STORAGE_KEY, accent);
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function applyAccentColor(
+  accent: AccentColorId,
+  root: HTMLElement = document.documentElement
+): void {
+  if (accent === DEFAULT_ACCENT_COLOR) {
+    root.removeAttribute("data-accent");
+  } else {
+    root.setAttribute("data-accent", accent);
+  }
+}
 
 type ClockFormatPreference = "12h" | "24h";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";
