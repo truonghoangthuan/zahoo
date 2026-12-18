@@ -74,6 +74,7 @@ interface ProfileModalProps {
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
   onOpenWhatsNew?: () => void;
+  onOpenBugReport?: () => void;
   onLogout?: () => void;
   quickReactionEmojis?: string[];
   onSetQuickReactions?: (emojis: string[] | null) => Promise<void>;
@@ -100,6 +101,7 @@ export function ProfileModal({
   onCheckUpdate,
   onInstallUpdate,
   onOpenWhatsNew,
+  onOpenBugReport,
   onLogout,
   quickReactionEmojis,
   onSetQuickReactions,
@@ -830,6 +832,15 @@ export function ProfileModal({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenBugReport && (
+                <button
+                  type="button"
+                  onClick={onOpenBugReport}
+                  className="ui-btn-secondary text-xs"
+                >
+                  Report a Bug
+                </button>
+              )}
               {onOpenWhatsNew && (
                 <button
                   type="button"

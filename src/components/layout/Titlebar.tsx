@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Search, Square, X } from "lucide-react";
+import { Bug, Copy, Minus, PanelLeftClose, PanelLeftOpen, Search, Square, X } from "lucide-react";
 import appIcon from "../../assets/app-icon.png";
 
 async function loadCurrentWindow() {
@@ -10,6 +10,7 @@ async function loadCurrentWindow() {
 interface TitlebarProps {
   unlocked: boolean;
   onOpenSearch?: () => void;
+  onOpenBugReport?: () => void;
   sidebarCollapsed?: boolean;
   unreadConversationCount?: number;
   isWindowFocused?: boolean;
@@ -19,6 +20,7 @@ interface TitlebarProps {
 export function Titlebar({
   unlocked,
   onOpenSearch,
+  onOpenBugReport,
   sidebarCollapsed = false,
   unreadConversationCount = 0,
   isWindowFocused = true,
@@ -113,6 +115,18 @@ export function Titlebar({
       </div>
 
       <div className="flex items-center gap-1">
+        {unlocked && onOpenBugReport && (
+          <button
+            type="button"
+            onClick={onOpenBugReport}
+            title="Report a bug"
+            aria-label="Report a bug"
+            className="ui-focus-ring-inset w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <Bug className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         {unlocked && onOpenSearch && (
           <button
             type="button"

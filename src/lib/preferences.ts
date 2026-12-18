@@ -231,11 +231,16 @@ export function saveAccentColorPreference(accent: AccentColorId): void {
 
 export function applyAccentColor(
   accent: AccentColorId,
-  root: HTMLElement = document.documentElement
+  root: HTMLElement | null = typeof document !== "undefined"
+    ? document.documentElement
+    : null
 ): void {
+  if (!root) return;
   if (accent === DEFAULT_ACCENT_COLOR) {
-    root.removeAttribute("data-accent");
-  } else {
+    if (typeof root.removeAttribute === "function") {
+      root.removeAttribute("data-accent");
+    }
+  } else if (typeof root.setAttribute === "function") {
     root.setAttribute("data-accent", accent);
   }
 }

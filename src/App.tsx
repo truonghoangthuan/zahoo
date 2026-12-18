@@ -1839,6 +1839,7 @@ export function App() {
           })
         }
         onOpenSearch={() => setActiveModal("quick_switcher")}
+        onOpenBugReport={() => setActiveModal("bug_report")}
       />
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
@@ -2325,6 +2326,7 @@ export function App() {
           saveLastSeenVersion(__APP_VERSION__);
           setActiveModal(null);
         }}
+        onOpenBugReport={() => setActiveModal("bug_report")}
       />
 
       {messageToasts.length > 0 && (

@@ -83,14 +83,15 @@ describe("WhatsNewModal", () => {
       }
       if (!node || typeof node !== "object") return;
       const el = node as { type?: unknown; props?: Record<string, unknown> };
-      if (!el.props) return;
-      if (!backdrop && el.type === "div" && typeof el.props.onClick === "function") {
-        backdrop = el;
+      const props = el.props;
+      if (!props) return;
+      if (!backdrop && el.type === "div" && typeof props.onClick === "function") {
+        backdrop = { props };
       }
       if (el.type === "button") {
-        buttons.push(el);
+        buttons.push({ props });
       }
-      walk(el.props.children);
+      walk(props.children);
     };
     walk(tree);
 

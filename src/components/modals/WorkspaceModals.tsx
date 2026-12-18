@@ -58,6 +58,11 @@ const WhatsNewModal = lazy(() =>
     default: m.WhatsNewModal,
   }))
 );
+const BugReportModal = lazy(() =>
+  import("./BugReportModal").then((m) => ({
+    default: m.BugReportModal,
+  }))
+);
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 type ProfileProps = ComponentProps<typeof ProfileModal>;
@@ -117,6 +122,7 @@ export interface WorkspaceModalsProps {
   whatsNewNotes?: ReleaseNotes | null;
   onOpenWhatsNew?: () => void;
   onCloseWhatsNew?: () => void;
+  onOpenBugReport?: () => void;
 }
 
 export function WorkspaceModals({
@@ -130,7 +136,7 @@ export function WorkspaceModals({
   handleOpenNoteToSelf, scrollToMessage, scheduleJumpToMessage, setMessages, handleMessageCommitted,
   lightboxMessageId, setLightboxMessageId, galleryItems, spoilerResetVersion,
   phoneDropStatus, setPhoneDropStatus, onPhoneDropPairCreated, onPhoneDropUnpaired,
-  whatsNewNotes, onOpenWhatsNew, onCloseWhatsNew,
+  whatsNewNotes, onOpenWhatsNew, onCloseWhatsNew, onOpenBugReport,
 }: WorkspaceModalsProps) {
   return (
       <Suspense fallback={null}>
@@ -154,6 +160,7 @@ export function WorkspaceModals({
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={handleInstallUpdate}
           onOpenWhatsNew={onOpenWhatsNew}
+          onOpenBugReport={onOpenBugReport}
           onLogout={handleSignOut}
           quickReactionEmojis={quickReactionEmojis}
           onSetQuickReactions={async (emojis) => {
@@ -223,6 +230,15 @@ export function WorkspaceModals({
             if (onCloseWhatsNew) onCloseWhatsNew();
             else setActiveModal(null);
           }}
+        />
+      )}
+
+      {activeModal === "bug_report" && (
+        <BugReportModal
+          onSubmit={async (title, description) => {
+            await tauriClient.bugReportSubmit(title, description);
+          }}
+          onClose={() => setActiveModal(null)}
         />
       )}
 
