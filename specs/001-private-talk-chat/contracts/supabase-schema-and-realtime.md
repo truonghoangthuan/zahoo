@@ -152,4 +152,4 @@ Subscribed by the Rust Realtime manager upon login:
 - **`public.bug_reports` (`0019_bug_reports.sql`)**:
   - Append-only table (`id`, `reporter_id`, `title` 3–120 trimmed chars, `description` 10–4000 trimmed chars, `app_version`, `os_info`, `created_at`), indexed on `(reporter_id, created_at DESC)`.
   - RLS enabled; `REVOKE ALL` from `anon, authenticated`; `GRANT INSERT (reporter_id, title, description, app_version, os_info)` to `authenticated`; policy `bug_reports_insert_own` (`reporter_id = auth.uid()`).
-  - `BEFORE INSERT` trigger `trg_bug_reports_rate_limit` (`enforce_bug_report_rate_limit()`) rejects `>= 10` submissions per `reporter_id` in the past hour with `ERRCODE = '42501'` (`BUG_REPORT_RATE_LIMITED`), mirrored in `LocalLoopbackStore::bug_reports`.
+  - `AFTER INSERT` trigger `trg_bug_reports_rate_limit` (`enforce_bug_report_rate_limit()`, serialized with `pg_advisory_xact_lock`) rejects `> 10` submissions per `reporter_id` in the past hour with `ERRCODE = '42501'` (`BUG_REPORT_RATE_LIMITED`), mirrored in `LocalLoopbackStore::bug_reports`.

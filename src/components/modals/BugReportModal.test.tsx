@@ -248,6 +248,70 @@ describe("BugReportModal", () => {
     await controlsSubmit(form!);
     expect(onSubmit).toHaveBeenCalledWith(emojiTitle, "Valid description with emoji 🎉.");
   });
+
+  it("blocks Escape, backdrop click, and close button while submission is in flight", async () => {
+    const harness = setupHookHarness();
+    const { useDialogFocusAndEscape } = await import(
+      "../../hooks/useDialogFocusAndEscape"
+    );
+    const { BugReportModal: Modal } = await import("./BugReportModal");
+
+    let resolveSubmit!: () => void;
+    const onSubmit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSubmit = resolve;
+        })
+    );
+    const onClose = vi.fn();
+    const render = () => {
+      harness.resetCursor();
+      return Modal({ onSubmit, onClose });
+    };
+
+    let tree = render();
+    let titleInput: { props: Record<string, unknown> } | undefined;
+    let descInput: { props: Record<string, unknown> } | undefined;
+    let form: { props: Record<string, unknown> } | undefined;
+    walk(tree, (el) => {
+      if (el.type === "input") titleInput = el;
+      if (el.type === "textarea") descInput = el;
+      if (el.type === "form") form = el;
+    });
+
+    (titleInput!.props.onChange as (e: unknown) => void)({
+      target: { value: "Valid title" },
+    });
+    (descInput!.props.onChange as (e: unknown) => void)({
+      target: { value: "Valid detailed description." },
+    });
+    tree = render();
+    walk(tree, (el) => {
+      if (el.type === "form") form = el;
+    });
+
+    const submitPromise = controlsSubmit(form!);
+    tree = render();
+
+    let closeBtn: { props: Record<string, unknown> } | undefined;
+    const backdrop = tree as { props: Record<string, unknown> };
+    walk(tree, (el) => {
+      if (el.type === "button" && el.props["aria-label"] === "Close bug report") {
+        closeBtn = el;
+      }
+    });
+
+    expect(closeBtn!.props.disabled).toBe(true);
+    (backdrop.props.onClick as () => void)();
+    (closeBtn!.props.onClick as () => void)();
+    const escapeCalls = (useDialogFocusAndEscape as ReturnType<typeof vi.fn>).mock.calls;
+    const latestOpts = escapeCalls[escapeCalls.length - 1][1] as { onEscape: () => void };
+    latestOpts.onEscape();
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveSubmit();
+    await submitPromise;
+  });
 });
 
 async function controlsSubmit(form: { props: Record<string, unknown> }) {

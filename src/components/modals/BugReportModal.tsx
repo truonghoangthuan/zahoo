@@ -25,7 +25,14 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
-  useDialogFocusAndEscape(dialogRef, { onEscape: onClose });
+  const handleClose = () => {
+    if (!busy) onClose();
+  };
+
+  useDialogFocusAndEscape(dialogRef, { onEscape: handleClose });
+
+  const titleCount = Array.from(title.trim()).length;
+  const descCount = Array.from(description.trim()).length;
 
   const appVersion =
     typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
@@ -63,7 +70,7 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
   return (
     <div
       className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         ref={dialogRef}
@@ -80,9 +87,10 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
+            disabled={busy}
             aria-label="Close bug report"
-            className="ui-icon-btn"
+            className="ui-icon-btn disabled:opacity-50"
             title="Close"
           >
             <X className="w-4 h-4" />
@@ -124,12 +132,12 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
                 </label>
                 <span
                   className={`text-xs tabular-nums ${
-                    Array.from(title.trim()).length > TITLE_MAX
+                    titleCount > TITLE_MAX
                       ? "text-[var(--status-alert-text)] font-medium"
                       : "text-[var(--text-muted)]"
                   }`}
                 >
-                  {Array.from(title).length}/{TITLE_MAX}
+                  {titleCount}/{TITLE_MAX}
                 </span>
               </div>
               <input
@@ -153,12 +161,12 @@ export function BugReportModal({ onSubmit, onClose }: BugReportModalProps) {
                 </label>
                 <span
                   className={`text-xs tabular-nums ${
-                    Array.from(description.trim()).length > DESC_MAX
+                    descCount > DESC_MAX
                       ? "text-[var(--status-alert-text)] font-medium"
                       : "text-[var(--text-muted)]"
                   }`}
                 >
-                  {Array.from(description).length}/{DESC_MAX}
+                  {descCount}/{DESC_MAX}
                 </span>
               </div>
               <textarea
