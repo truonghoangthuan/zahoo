@@ -49,7 +49,7 @@ export function LockScreen({
           <p className="text-xs text-[var(--text-muted)]">
             {displayName} (@{username})
           </p>
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--status-online)]/12 text-[var(--status-online-text)] text-xs font-medium">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--accent-primary)]/15 text-[var(--accent-text)] text-xs font-medium">
             <ShieldCheck className="w-3 h-3" />
             Keys zeroized in RAM
           </span>

@@ -300,6 +300,17 @@ pub struct PhoneDropPhoneListEntry {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BugReportRow {
+    pub id: Uuid,
+    pub reporter_id: Uuid,
+    pub title: String,
+    pub description: String,
+    pub app_version: String,
+    pub os_info: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// In-memory store backing local/offline mode and integration tests when no live Supabase URL is configured.
 #[derive(Default)]
 pub struct LocalLoopbackStore {
@@ -322,6 +333,7 @@ pub struct LocalLoopbackStore {
     pub chat_media: HashMap<String, Vec<u8>>,
     pub phone_drop_channels: HashMap<Uuid, PhoneDropChannelRow>,
     pub phone_drop_items: Vec<PhoneDropItemRow>,
+    pub bug_reports: Vec<BugReportRow>,
 }
 
 impl LocalLoopbackStore {

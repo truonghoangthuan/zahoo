@@ -95,11 +95,24 @@ import {
   removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
+  applyAccentColor,
+  hadPriorInstallState,
+  loadAccentColorPreference,
+  loadLastSeenVersion,
   loadSidebarCollapsed,
   loadVaultInspectorOpen,
+  saveAccentColorPreference,
+  saveLastSeenVersion,
   saveSidebarCollapsed,
   saveVaultInspectorOpen,
+  shouldAutoShowWhatsNew,
+  type AccentColorId,
 } from "./lib/preferences";
+import {
+  getLatestReleaseNotes,
+  getReleaseNotesForVersion,
+} from "./lib/changelog";
+import changelogRaw from "../CHANGELOG.md?raw";
 import type {
   AvailabilityStatus,
   ContactDto,
@@ -158,6 +171,18 @@ export function App() {
   // document root's font size so every rem-based Tailwind text/spacing
   // utility across the whole app scales together.
   const [appZoom, setAppZoom] = useState<number>(() => loadAppZoomPreference());
+  const [accentColor, setAccentColor] = useState<AccentColorId>(() =>
+    loadAccentColorPreference()
+  );
+  const currentReleaseNotes = useMemo(
+    () => getReleaseNotesForVersion(changelogRaw, __APP_VERSION__),
+    []
+  );
+  const manualReleaseNotes = useMemo(
+    () => currentReleaseNotes ?? getLatestReleaseNotes(changelogRaw),
+    [currentReleaseNotes]
+  );
+  const whatsNewCheckedRef = useRef(false);
   const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [contactRequests, setContactRequests] = useState<ContactRequestsOverviewDto>({
     incoming: [],
@@ -304,6 +329,32 @@ export function App() {
     document.documentElement.classList.toggle("dark", darkMode);
     saveThemePreference(darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    applyAccentColor(accentColor);
+    saveAccentColorPreference(accentColor);
+  }, [accentColor]);
+
+  useEffect(() => {
+    if (!user || whatsNewCheckedRef.current) return;
+    const lastSeen = loadLastSeenVersion();
+    const shouldShow = shouldAutoShowWhatsNew({
+      currentVersion: __APP_VERSION__,
+      lastSeenVersion: lastSeen,
+      hadPriorInstall: hadPriorInstallState(),
+      hasReleaseNotes: currentReleaseNotes !== null,
+    });
+    if (shouldShow) {
+      if (activeModal !== null) return;
+      whatsNewCheckedRef.current = true;
+      setActiveModal("whats_new");
+    } else {
+      whatsNewCheckedRef.current = true;
+      if (lastSeen !== __APP_VERSION__) {
+        saveLastSeenVersion(__APP_VERSION__);
+      }
+    }
+  }, [user, currentReleaseNotes, activeModal, setActiveModal]);
 
   useEffect(() => {
     saveClockFormatPreference(use24Hour ? "24h" : "12h");
@@ -1479,6 +1530,8 @@ export function App() {
         <UserStatusDock
           user={user}
           darkMode={darkMode}
+          accentColor={accentColor}
+          onChangeAccentColor={setAccentColor}
           myAvailability={myAvailability}
           myStatusNote={myStatusNote}
           myStatusExpiresAt={myStatusExpiresAt}
@@ -1492,6 +1545,7 @@ export function App() {
     [
       user,
       darkMode,
+      accentColor,
       myAvailability,
       myStatusNote,
       myStatusExpiresAt,
@@ -1789,6 +1843,7 @@ export function App() {
           })
         }
         onOpenSearch={() => setActiveModal("quick_switcher")}
+        onOpenBugReport={() => setActiveModal("bug_report")}
       />
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
@@ -2269,6 +2324,13 @@ export function App() {
         onPhoneDropUnpaired={() => {
           setPhoneDropItems([]);
         }}
+        whatsNewNotes={manualReleaseNotes}
+        onOpenWhatsNew={manualReleaseNotes ? () => setActiveModal("whats_new") : undefined}
+        onCloseWhatsNew={() => {
+          saveLastSeenVersion(__APP_VERSION__);
+          setActiveModal(null);
+        }}
+        onOpenBugReport={() => setActiveModal("bug_report")}
       />
 
       {messageToasts.length > 0 && (

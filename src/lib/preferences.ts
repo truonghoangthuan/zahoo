@@ -123,6 +123,133 @@ const APP_ZOOM_STORAGE_KEY = "bloop:app-zoom-level";
 const VAULT_INSPECTOR_STORAGE_KEY = "bloop:vault-inspector-open";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bloop:sidebar-collapsed";
 const COMPOSER_FORMATTING_OPEN_STORAGE_KEY = "bloop:composer-formatting-open";
+const ACCENT_COLOR_STORAGE_KEY = "bloop:accent-color";
+const LAST_SEEN_VERSION_STORAGE_KEY = "bloop:last-seen-version";
+
+let priorInstallDetected = false;
+
+export function capturePriorInstallState(): boolean {
+  if (typeof localStorage === "undefined") {
+    priorInstallDetected = false;
+    return false;
+  }
+  try {
+    let found = false;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("bloop:") && k !== LAST_SEEN_VERSION_STORAGE_KEY) {
+        found = true;
+        break;
+      }
+    }
+    priorInstallDetected = found;
+    return found;
+  } catch {
+    priorInstallDetected = false;
+    return false;
+  }
+}
+
+export function hadPriorInstallState(): boolean {
+  return priorInstallDetected;
+}
+
+export function loadLastSeenVersion(): string | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_SEEN_VERSION_STORAGE_KEY);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSeenVersion(version: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LAST_SEEN_VERSION_STORAGE_KEY, version);
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function markInitialInstallSeenIfFresh(currentVersion: string): void {
+  if (!priorInstallDetected && loadLastSeenVersion() === null) {
+    saveLastSeenVersion(currentVersion);
+  }
+}
+
+export function shouldAutoShowWhatsNew(opts: {
+  currentVersion: string;
+  lastSeenVersion: string | null;
+  hadPriorInstall: boolean;
+  hasReleaseNotes: boolean;
+}): boolean {
+  if (!opts.hasReleaseNotes) return false;
+  if (opts.lastSeenVersion === null) {
+    return opts.hadPriorInstall;
+  }
+  return opts.lastSeenVersion !== opts.currentVersion;
+}
+
+export type AccentColorId = "green" | "blue" | "purple" | "rose" | "amber" | "cyan";
+
+export interface AccentPreset {
+  id: AccentColorId;
+  label: string;
+  swatch: string;
+}
+
+export const DEFAULT_ACCENT_COLOR: AccentColorId = "green";
+
+export const ACCENT_PRESETS: readonly AccentPreset[] = [
+  { id: "green", label: "Green", swatch: "#2D6A57" },
+  { id: "blue", label: "Blue", swatch: "#2563EB" },
+  { id: "purple", label: "Purple", swatch: "#7C3AED" },
+  { id: "rose", label: "Rose", swatch: "#E11D48" },
+  { id: "amber", label: "Amber", swatch: "#D97706" },
+  { id: "cyan", label: "Cyan", swatch: "#0891B2" },
+];
+
+const VALID_ACCENT_IDS = new Set<string>(ACCENT_PRESETS.map((p) => p.id));
+
+export function loadAccentColorPreference(): AccentColorId {
+  if (typeof localStorage === "undefined") return DEFAULT_ACCENT_COLOR;
+  try {
+    const raw = localStorage.getItem(ACCENT_COLOR_STORAGE_KEY);
+    if (raw && VALID_ACCENT_IDS.has(raw)) {
+      return raw as AccentColorId;
+    }
+    return DEFAULT_ACCENT_COLOR;
+  } catch {
+    return DEFAULT_ACCENT_COLOR;
+  }
+}
+
+export function saveAccentColorPreference(accent: AccentColorId): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(ACCENT_COLOR_STORAGE_KEY, accent);
+  } catch {
+    // Storage unavailable or full; preference just won't persist this session.
+  }
+}
+
+export function applyAccentColor(
+  accent: AccentColorId,
+  root: HTMLElement | null = typeof document !== "undefined"
+    ? document.documentElement
+    : null
+): void {
+  if (!root) return;
+  if (accent === DEFAULT_ACCENT_COLOR) {
+    if (typeof root.removeAttribute === "function") {
+      root.removeAttribute("data-accent");
+    }
+  } else if (typeof root.setAttribute === "function") {
+    root.setAttribute("data-accent", accent);
+  }
+}
 
 type ClockFormatPreference = "12h" | "24h";
 export type ComposerSendShortcut = "enter" | "ctrl_enter";

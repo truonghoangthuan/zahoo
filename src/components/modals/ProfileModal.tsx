@@ -73,6 +73,8 @@ interface ProfileModalProps {
   onUnblockUser?: (targetUserId: string) => Promise<void>;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
+  onOpenWhatsNew?: () => void;
+  onOpenBugReport?: () => void;
   onLogout?: () => void;
   quickReactionEmojis?: string[];
   onSetQuickReactions?: (emojis: string[] | null) => Promise<void>;
@@ -98,6 +100,8 @@ export function ProfileModal({
   onUnblockUser,
   onCheckUpdate,
   onInstallUpdate,
+  onOpenWhatsNew,
+  onOpenBugReport,
   onLogout,
   quickReactionEmojis,
   onSetQuickReactions,
@@ -827,7 +831,25 @@ export function ProfileModal({
                 {updateStatus.phase === "installing" && " • Launching installer..."}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenBugReport && (
+                <button
+                  type="button"
+                  onClick={onOpenBugReport}
+                  className="ui-btn-secondary text-xs"
+                >
+                  Report a Bug
+                </button>
+              )}
+              {onOpenWhatsNew && (
+                <button
+                  type="button"
+                  onClick={onOpenWhatsNew}
+                  className="ui-btn-secondary text-xs"
+                >
+                  What's New
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCheckUpdate}
