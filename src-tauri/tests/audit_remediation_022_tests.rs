@@ -18,12 +18,12 @@ use private_talk_lib::commands::messages::{
     parse_html_link_preview, to_link_preview_dto, PastedAttachmentInput,
 };
 use private_talk_lib::commands::outbox::{
-    outbox_enqueue_full_core, outbox_flush_headless, outbox_retry_core,
+    outbox_enqueue_batch_core, outbox_enqueue_full_core, outbox_flush_headless, outbox_retry_core,
 };
 use private_talk_lib::commands::spoiler::mask_spoilers;
 use private_talk_lib::commands::{
     compute_total_unread, preferences_update_extended_core, AppState, LinkPreviewDto, MessageDto,
-    PreferencesUpdatePatch,
+    OutboxBatchItemInput, PreferencesUpdatePatch,
 };
 use private_talk_lib::crypto::aead::{
     decrypt_media_attachment, encrypt_and_sign_poll_vote, encrypt_media_attachment,
@@ -1468,4 +1468,203 @@ async fn rpc_count_unread_after_watermarks_and_mark_all_read_use_batched_paths()
         supabase.local_store.lock().expect("store").reads.is_empty(),
         "no server read receipts may be sent when send_read_receipts=false"
     );
+}
+
+#[tokio::test]
+async fn outbox_enqueue_rejects_duplicate_and_concurrent_staged_paste_and_releases_on_error() {
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let (_dir, state, _cid, cid_str) = setup_note_to_self("alice_outbox_dup_022").await;
+    let tiny_png = B64
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .expect("decode tiny png");
+    let stage_png = |name: &str| {
+        state
+            .staged_paste_cache
+            .insert(StagedPasteEntry {
+                file_name: name.into(),
+                mime_type: "image/png".into(),
+                bytes: Zeroizing::new(tiny_png.clone()),
+                width: Some(1),
+                height: Some(1),
+            })
+            .expect("stage png")
+    };
+    let batch_item = |pid: Uuid| OutboxBatchItemInput {
+        text: None,
+        attachment_path: None,
+        reply_to_message_id: None,
+        pasted_attachment: None,
+        pasted_blob_id: Some(pid.to_string()),
+        attachment_width: None,
+        attachment_height: None,
+        link_preview: None,
+        reply_quote_text: None,
+        attachment_is_spoiler: false,
+    };
+
+    // 1. Duplicate pasted_blob_id in a single batch is rejected and preserves all staged pastes.
+    let pid1 = stage_png("a.png");
+    let pid2 = stage_png("b.png");
+    let err = outbox_enqueue_batch_core(
+        &state,
+        &cid_str,
+        vec![batch_item(pid1), batch_item(pid2), batch_item(pid2)],
+    )
+    .await
+    .expect_err("duplicate staged paste ID in batch must fail");
+    assert_eq!(err.code, "CONFLICT");
+    assert!(state.staged_paste_cache.get(pid1).is_some());
+    assert!(state.staged_paste_cache.get(pid2).is_some());
+    assert!(state.outbox_pasted_blobs.lock().expect("blobs").is_empty());
+
+    // 2. Active reservation blocks enqueue without leaking a blob; dropping reservation permits retry.
+    let (_entry, guard) = state
+        .staged_paste_cache
+        .try_reserve(pid2)
+        .expect("reserve pid2")
+        .expect("pid2 present");
+    let err = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pid2.to_string()),
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect_err("reserved staged paste must be rejected");
+    assert_eq!(err.code, "CONFLICT");
+    assert!(state.outbox_pasted_blobs.lock().expect("blobs").is_empty());
+    drop(guard);
+
+    outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pid1.to_string()),
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("pid1 remains usable after failed batch");
+    outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pid2.to_string()),
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("pid2 succeeds once reservation is released");
+    assert!(state.staged_paste_cache.get(pid1).is_none());
+    assert!(state.staged_paste_cache.get(pid2).is_none());
+
+    // 3. Concurrent enqueues of the same staged paste allow exactly one winner.
+    let pid3 = stage_png("c.png");
+    let before_blobs = state.outbox_pasted_blobs.lock().expect("blobs").len();
+    let (r1, r2) = tokio::join!(
+        outbox_enqueue_full_core(
+            &state,
+            &cid_str,
+            None,
+            None,
+            None,
+            None,
+            Some(pid3.to_string()),
+            None,
+            None,
+            false,
+            None,
+            None,
+        ),
+        outbox_enqueue_full_core(
+            &state,
+            &cid_str,
+            None,
+            None,
+            None,
+            None,
+            Some(pid3.to_string()),
+            None,
+            None,
+            false,
+            None,
+            None,
+        ),
+    );
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    assert_eq!(ok_count, 1, "exactly one concurrent enqueue may succeed");
+    let err = r1.err().or_else(|| r2.err()).expect("loser error");
+    assert!(err.code == "CONFLICT" || err.code == "NOT_FOUND");
+    assert_eq!(
+        state.outbox_pasted_blobs.lock().expect("blobs").len(),
+        before_blobs + 1
+    );
+    assert!(state.staged_paste_cache.get(pid3).is_none());
+
+    // 4. Validation failure releases reservation so valid retry succeeds.
+    let pdf_pid = state
+        .staged_paste_cache
+        .insert(StagedPasteEntry {
+            file_name: "retry.pdf".into(),
+            mime_type: "application/pdf".into(),
+            bytes: Zeroizing::new(b"%PDF-1.4\n".to_vec()),
+            width: None,
+            height: None,
+        })
+        .expect("stage pdf");
+    let err = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pdf_pid.to_string()),
+        None,
+        None,
+        true,
+        None,
+        None,
+    )
+    .await
+    .expect_err("spoiler on pdf must fail");
+    assert_eq!(err.code, "VALIDATION_ERROR");
+    outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pdf_pid.to_string()),
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("pdf retry succeeds after validation error released reservation");
+    assert!(state.staged_paste_cache.get(pdf_pid).is_none());
 }

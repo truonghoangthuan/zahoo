@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
@@ -302,7 +302,34 @@ pub struct StagedPasteEntry {
 struct StagedPasteInner {
     entries: HashMap<Uuid, StagedPasteEntry>,
     order: VecDeque<Uuid>,
+    reserved: HashSet<Uuid>,
     total_bytes: usize,
+}
+
+/// RAII guard releasing an in-flight staged paste reservation unless committed via `commit()`.
+pub struct StagedPasteReservation<'a> {
+    cache: &'a StagedPasteCache,
+    paste_id: Uuid,
+    committed: bool,
+}
+
+impl StagedPasteReservation<'_> {
+    pub fn paste_id(&self) -> Uuid {
+        self.paste_id
+    }
+
+    pub fn commit(mut self) -> Option<StagedPasteEntry> {
+        self.committed = true;
+        self.cache.take(self.paste_id)
+    }
+}
+
+impl Drop for StagedPasteReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.cache.release_reservation(self.paste_id);
+        }
+    }
 }
 
 /// RAM-only bounded cache of binary-staged pasted attachments (zero disk temp files, zero base64).
@@ -339,7 +366,13 @@ impl StagedPasteCache {
         }
         let mut guard = self.inner.lock().expect("staged paste cache mutex");
         while guard.order.len() >= MAX_STAGED_PASTES {
-            if let Some(oldest_id) = guard.order.pop_front() {
+            let Some(pos) = guard.order.iter().position(|id| !guard.reserved.contains(id)) else {
+                return Err(AppError::new(
+                    "CONFLICT",
+                    "All staged paste slots are currently being enqueued.",
+                ));
+            };
+            if let Some(oldest_id) = guard.order.remove(pos) {
                 if let Some(removed) = guard.entries.remove(&oldest_id) {
                     guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
                 }
@@ -360,6 +393,7 @@ impl StagedPasteCache {
 
     pub fn take(&self, paste_id: Uuid) -> Option<StagedPasteEntry> {
         let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        guard.reserved.remove(&paste_id);
         let removed = guard.entries.remove(&paste_id)?;
         guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
         guard.order.retain(|id| *id != paste_id);
@@ -369,6 +403,35 @@ impl StagedPasteCache {
     pub fn get(&self, paste_id: Uuid) -> Option<StagedPasteEntry> {
         let guard = self.inner.lock().expect("staged paste cache mutex");
         guard.entries.get(&paste_id).cloned()
+    }
+
+    pub fn try_reserve(
+        &self,
+        paste_id: Uuid,
+    ) -> Result<Option<(StagedPasteEntry, StagedPasteReservation<'_>)>, AppError> {
+        let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        let Some(entry) = guard.entries.get(&paste_id).cloned() else {
+            return Ok(None);
+        };
+        if !guard.reserved.insert(paste_id) {
+            return Err(AppError::new(
+                "CONFLICT",
+                "Pasted attachment is already being enqueued.",
+            ));
+        }
+        Ok(Some((
+            entry,
+            StagedPasteReservation {
+                cache: self,
+                paste_id,
+                committed: false,
+            },
+        )))
+    }
+
+    fn release_reservation(&self, paste_id: Uuid) {
+        let mut guard = self.inner.lock().expect("staged paste cache mutex");
+        guard.reserved.remove(&paste_id);
     }
 
     pub fn get_bytes(&self, paste_id: Uuid) -> Option<(String, Zeroizing<Vec<u8>>)> {
@@ -387,6 +450,7 @@ impl StagedPasteCache {
         let mut guard = self.inner.lock().expect("staged paste cache mutex");
         guard.entries.clear();
         guard.order.clear();
+        guard.reserved.clear();
         guard.total_bytes = 0;
     }
 
