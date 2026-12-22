@@ -318,7 +318,11 @@ fn prepare_outbox_item(
 
     let validated_preview = link_preview
         .and_then(from_link_preview_dto)
-        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+        .filter(|lp| {
+            trimmed_text
+                .as_deref()
+                .is_some_and(|t| crate::commands::spoiler::mask_spoilers(t).contains(&lp.url))
+        });
 
     if attachment_is_spoiler
         && !attachment_mime_type

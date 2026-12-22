@@ -419,6 +419,7 @@ impl SearchIndex {
         if text_raw.is_empty() && file_raw.is_none() {
             return None;
         }
+        let masked = crate::commands::spoiler::mask_spoilers(text_raw);
         Some(IndexedMessage {
             message_id: mid,
             conversation_id: cid,
@@ -429,7 +430,7 @@ impl SearchIndex {
             sender_display_name_lower: dto.sender_display_name.to_lowercase(),
             created_at: dto.created_at,
             text: Zeroizing::new(text_raw.to_string()),
-            text_lower: Zeroizing::new(text_raw.to_lowercase()),
+            text_lower: Zeroizing::new(masked.to_lowercase()),
             file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
             file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
             attachment_kind: dto.attachment.as_ref().map(|a| a.kind),
@@ -440,7 +441,7 @@ impl SearchIndex {
             attachment_width: dto.attachment.as_ref().and_then(|a| a.width),
             attachment_height: dto.attachment.as_ref().and_then(|a| a.height),
             expires_at: dto.expires_at,
-            extracted_urls: extract_http_urls(&crate::commands::spoiler::mask_spoilers(text_raw)),
+            extracted_urls: extract_http_urls(&masked),
         })
     }
 

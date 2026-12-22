@@ -462,7 +462,11 @@ pub(crate) async fn message_send_full_core(
 
     let validated_preview = link_preview
         .and_then(from_link_preview_dto)
-        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+        .filter(|lp| {
+            trimmed_text
+                .as_deref()
+                .is_some_and(|t| crate::commands::spoiler::mask_spoilers(t).contains(&lp.url))
+        });
 
     let envelope = EncryptedMessageEnvelope {
         text: trimmed_text.clone(),
@@ -659,7 +663,8 @@ pub async fn message_edit_core(
         return Err(AppError::new("INVALID_STATE", "Polls cannot be edited."));
     }
 
-    let next_link_preview = match extract_first_http_url(&trimmed) {
+    let masked_trimmed = crate::commands::spoiler::mask_spoilers(&trimmed);
+    let next_link_preview = match extract_first_http_url(&masked_trimmed) {
         None => None,
         Some(first_url) => {
             if existing_envelope
@@ -677,7 +682,7 @@ pub async fn message_edit_core(
                 if enabled {
                     fetch_link_preview_safe(&first_url)
                         .await
-                        .filter(|lp| validate_link_preview(lp) && trimmed.contains(&lp.url))
+                        .filter(|lp| validate_link_preview(lp) && masked_trimmed.contains(&lp.url))
                 } else {
                     None
                 }
