@@ -965,8 +965,9 @@ BEGIN
     PERFORM set_config('request.jwt.claims', json_build_object('sub', eve_id::text, 'role', 'authenticated')::text, true);
     SET LOCAL ROLE authenticated;
 
-    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
-    VALUES (eve_msg_id, group_id, eve_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig);
+    -- group_id has disappearing_ttl_seconds = 3600 from block 021 US5; pass matching expires_at
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, expires_at)
+    VALUES (eve_msg_id, group_id, eve_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig, now() + interval '1 hour');
 
     PERFORM public.remove_or_leave_group_member(group_id, eve_id, NULL, '[]'::jsonb);
 
