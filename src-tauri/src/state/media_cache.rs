@@ -289,6 +289,7 @@ impl DecryptedMediaCache {
     }
 }
 
+#[derive(Clone)]
 pub struct StagedPasteEntry {
     pub file_name: String,
     pub mime_type: String,
@@ -363,6 +364,11 @@ impl StagedPasteCache {
         guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
         guard.order.retain(|id| *id != paste_id);
         Some(removed)
+    }
+
+    pub fn get(&self, paste_id: Uuid) -> Option<StagedPasteEntry> {
+        let guard = self.inner.lock().expect("staged paste cache mutex");
+        guard.entries.get(&paste_id).cloned()
     }
 
     pub fn get_bytes(&self, paste_id: Uuid) -> Option<(String, Zeroizing<Vec<u8>>)> {

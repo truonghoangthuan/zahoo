@@ -7,6 +7,7 @@ use private_talk_lib::commands::contacts::{
     contact_add_by_username_core, contact_respond_request_core,
 };
 use private_talk_lib::commands::conversations::{
+    conversation_create_group_core, conversation_mark_all_read_core,
     conversation_open_note_to_self_core, conversation_start_direct_core,
 };
 use private_talk_lib::commands::messages::search::search_messages_core;
@@ -16,9 +17,13 @@ use private_talk_lib::commands::messages::{
     message_remove_core, message_send_core, message_send_with_preview_core,
     parse_html_link_preview, to_link_preview_dto, PastedAttachmentInput,
 };
+use private_talk_lib::commands::outbox::{
+    outbox_enqueue_full_core, outbox_flush_headless, outbox_retry_core,
+};
 use private_talk_lib::commands::spoiler::mask_spoilers;
 use private_talk_lib::commands::{
-    preferences_update_extended_core, AppState, LinkPreviewDto, MessageDto, PreferencesUpdatePatch,
+    compute_total_unread, preferences_update_extended_core, AppState, LinkPreviewDto, MessageDto,
+    PreferencesUpdatePatch,
 };
 use private_talk_lib::crypto::aead::{
     decrypt_media_attachment, encrypt_and_sign_poll_vote, encrypt_media_attachment,
@@ -29,8 +34,10 @@ use private_talk_lib::crypto::keys::IdentityKeyPair;
 use private_talk_lib::platform::clipboard::{
     generate_image_thumbnail_data_url, validate_wic_dimensions,
 };
-use private_talk_lib::platform::dpapi::{AvailabilityStatus, DpapiProtectedSession};
-use private_talk_lib::state::media_cache::MediaDescriptor;
+use private_talk_lib::platform::dpapi::{
+    AvailabilityStatus, DpapiProtectedSession, LocalReadWatermark, OutboxStatus,
+};
+use private_talk_lib::state::media_cache::{MediaDescriptor, StagedPasteEntry};
 use private_talk_lib::state::search_index::SearchIndex;
 use private_talk_lib::supabase::{
     PollClosureRow, PollVoteRow, ProfileRow, SupabaseClient, SupabaseConfig,
@@ -40,6 +47,7 @@ use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 fn make_test_jwt(exp: i64) -> String {
     let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
@@ -1082,4 +1090,382 @@ fn clipboard_wic_dimension_cap_and_thumbnail_exact_stream_size() {
             "PNG bytes must end immediately after IEND + 4-byte CRC with zero trailing padding"
         );
     }
+}
+
+#[tokio::test]
+async fn outbox_enqueue_validation_failure_preserves_staged_paste_and_leaks_no_blob() {
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let (_dir, state, _cid, cid_str) = setup_note_to_self("alice_outbox_atomic_022").await;
+    let tiny_png = B64
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .expect("decode tiny png");
+
+    // 1. Validation failure after paste lookup (spoiler flag on non-inline MIME) preserves staged paste and leaks no blob.
+    let pdf_pid = state
+        .staged_paste_cache
+        .insert(StagedPasteEntry {
+            file_name: "doc.pdf".into(),
+            mime_type: "application/pdf".into(),
+            bytes: Zeroizing::new(b"%PDF-1.4\n".to_vec()),
+            width: None,
+            height: None,
+        })
+        .expect("stage pdf");
+    let err = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(pdf_pid.to_string()),
+        None,
+        None,
+        true,
+        None,
+        None,
+    )
+    .await
+    .expect_err("spoiler on pdf must fail");
+    assert_eq!(err.code, "VALIDATION_ERROR");
+    assert!(
+        state.staged_paste_cache.get(pdf_pid).is_some(),
+        "staged pdf paste must remain cached after validation failure"
+    );
+    assert!(
+        state.outbox_pasted_blobs.lock().expect("blobs").is_empty(),
+        "no pasted blob may be leaked on validation failure"
+    );
+
+    // 2. Aggregate 150 MB limit failure on a staged PNG preserves staged paste and adds no blob.
+    let png_pid = state
+        .staged_paste_cache
+        .insert(StagedPasteEntry {
+            file_name: "pic.png".into(),
+            mime_type: "image/png".into(),
+            bytes: Zeroizing::new(tiny_png),
+            width: Some(1),
+            height: Some(1),
+        })
+        .expect("stage png");
+    let sentinel_id = Uuid::new_v4();
+    state.outbox_pasted_blobs.lock().expect("blobs").insert(
+        sentinel_id,
+        (
+            "sentinel.bin".into(),
+            "application/octet-stream".into(),
+            Zeroizing::new(vec![0u8; 150 * 1024 * 1024]),
+        ),
+    );
+    let err = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        None,
+        None,
+        None,
+        Some(png_pid.to_string()),
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect_err("exceeding 150 MB aggregate limit must fail");
+    assert_eq!(err.code, "FILE_TOO_LARGE");
+    assert!(
+        state.staged_paste_cache.get(png_pid).is_some(),
+        "staged png paste must remain cached after aggregate limit rejection"
+    );
+    {
+        let mut blobs = state.outbox_pasted_blobs.lock().expect("blobs");
+        assert_eq!(blobs.len(), 1, "only sentinel blob may exist");
+        blobs.remove(&sentinel_id);
+        assert!(blobs.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn outbox_failed_item_persists_immediately_and_allows_retry() {
+    let (dir, state, _cid, cid_str) = setup_note_to_self("alice_outbox_retry_022").await;
+    let file_path = dir.path().join("gone.txt");
+    std::fs::write(&file_path, b"hello outbox").expect("write temp attachment");
+
+    let queued = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        Some("with attachment".into()),
+        Some(file_path.to_string_lossy().into_owned()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("enqueue disk attachment");
+    std::fs::remove_file(&file_path).expect("remove attachment before flush");
+
+    outbox_flush_headless(&state).await.expect("flush headless");
+
+    let client_uuid = Uuid::parse_str(&queued.client_id).expect("client uuid");
+    {
+        let sess = state.active_session().expect("session");
+        let entry = sess
+            .outbox
+            .iter()
+            .find(|e| e.client_id == client_uuid)
+            .expect("failed entry persisted");
+        assert_eq!(entry.status, OutboxStatus::Failed);
+        assert!(entry.error_message.is_some());
+        assert_eq!(entry.retry_count, 1);
+    }
+
+    let retried = outbox_retry_core(&state, &queued.client_id)
+        .await
+        .expect("retry failed outbox item");
+    assert_eq!(retried.status, OutboxStatus::Queued);
+    assert!(retried.error_message.is_none());
+
+    let sess = state.active_session().expect("session after retry");
+    let entry = sess
+        .outbox
+        .iter()
+        .find(|e| e.client_id == client_uuid)
+        .expect("retried entry");
+    assert_eq!(entry.status, OutboxStatus::Queued);
+    assert_eq!(entry.retry_count, 0);
+    assert!(entry.error_message.is_none());
+}
+
+#[tokio::test]
+async fn rpc_count_unread_after_watermarks_and_mark_all_read_use_batched_paths() {
+    let dir = tempdir().expect("tempdir");
+    let supabase = SupabaseClient::new_local();
+
+    let alice = AppState::new_for_test(dir.path().join("alice.dpapi"), supabase.clone());
+    let alice_prof = auth_register_core(
+        &alice,
+        RegisterArgs {
+            username: "alice_unread_022".into(),
+            password: "strong-password-1".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register alice");
+
+    let bob = AppState::new_for_test(dir.path().join("bob.dpapi"), supabase.clone());
+    let bob_prof = auth_register_core(
+        &bob,
+        RegisterArgs {
+            username: "bob_unread_022".into(),
+            password: "strong-password-1".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .expect("register bob");
+
+    contact_add_by_username_core(&alice, "bob_unread_022")
+        .await
+        .expect("add bob");
+    contact_respond_request_core(&bob, &alice_prof.id, true)
+        .await
+        .expect("accept alice");
+
+    let dm = conversation_start_direct_core(&alice, &bob_prof.id)
+        .await
+        .expect("start dm");
+    let g1 = conversation_create_group_core(&alice, "Group One", vec![bob_prof.id.clone()])
+        .await
+        .expect("create group 1");
+    let g2 = conversation_create_group_core(&alice, "Group Two", vec![bob_prof.id.clone()])
+        .await
+        .expect("create group 2");
+
+    preferences_update_extended_core(
+        &alice,
+        PreferencesUpdatePatch {
+            send_read_receipts: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("disable read receipts");
+
+    let d1 = message_send_core(&bob, &dm.id, Some("dm-1".into()), None, None, None)
+        .await
+        .expect("dm-1");
+    let d2 = message_send_core(&bob, &dm.id, Some("dm-2".into()), None, None, None)
+        .await
+        .expect("dm-2");
+    let _g1_1 = message_send_core(&bob, &g1.id, Some("g1-1".into()), None, None, None)
+        .await
+        .expect("g1-1");
+    let g1_2 = message_send_core(&bob, &g1.id, Some("g1-2".into()), None, None, None)
+        .await
+        .expect("g1-2");
+    let _g2_1 = message_send_core(&bob, &g2.id, Some("g2-1".into()), None, None, None)
+        .await
+        .expect("g2-1");
+    let _g2_2 = message_send_core(&bob, &g2.id, Some("g2-2".into()), None, None, None)
+        .await
+        .expect("g2-2");
+    let g2_3 = message_send_core(&bob, &g2.id, Some("g2-3".into()), None, None, None)
+        .await
+        .expect("g2-3");
+
+    // Self-sent, removed, and expired messages after the watermark must be excluded.
+    let _alice_self = message_send_core(&alice, &dm.id, Some("self".into()), None, None, None)
+        .await
+        .expect("alice self msg");
+    let bob_removed = message_send_core(&bob, &dm.id, Some("gone".into()), None, None, None)
+        .await
+        .expect("bob removed msg");
+    message_remove_core(&bob, &bob_removed.id)
+        .await
+        .expect("remove bob msg");
+
+    let dm_cid = Uuid::parse_str(&dm.id).expect("dm cid");
+    let g1_cid = Uuid::parse_str(&g1.id).expect("g1 cid");
+    let g2_cid = Uuid::parse_str(&g2.id).expect("g2 cid");
+    let d1_id = Uuid::parse_str(&d1.id).expect("d1 id");
+    let d2_id = Uuid::parse_str(&d2.id).expect("d2 id");
+    let g1_2_id = Uuid::parse_str(&g1_2.id).expect("g1_2 id");
+    let g2_3_id = Uuid::parse_str(&g2_3.id).expect("g2_3 id");
+
+    // Inject an already-expired row in DM after d1.
+    {
+        let mut store = supabase.local_store.lock().expect("store");
+        let bob_uid = Uuid::parse_str(&bob_prof.id).expect("bob uid");
+        let mut expired = store
+            .messages
+            .iter()
+            .find(|m| m.id == d2_id)
+            .expect("d2 row")
+            .clone();
+        expired.id = Uuid::new_v4();
+        expired.sender_id = bob_uid;
+        expired.created_at = Utc::now() + Duration::seconds(1);
+        expired.expires_at = Some(Utc::now() - Duration::seconds(10));
+        store.messages.push(expired);
+    }
+
+    let alice_uid = Uuid::parse_str(&alice_prof.id).expect("alice uid");
+    let sess_before = alice.active_session().expect("alice sess");
+    assert_eq!(
+        compute_total_unread(&alice, &sess_before)
+            .await
+            .expect("total unread before watermarks"),
+        7
+    );
+
+    // Direct RPC check: non-member conversation must be omitted.
+    let non_member_cid = Uuid::new_v4();
+    let mut rpc_wms = HashMap::new();
+    rpc_wms.insert(
+        dm_cid,
+        LocalReadWatermark {
+            created_at: d1.created_at,
+            message_id: d1_id,
+        },
+    );
+    rpc_wms.insert(
+        g1_cid,
+        LocalReadWatermark {
+            created_at: g1_2.created_at,
+            message_id: g1_2_id,
+        },
+    );
+    rpc_wms.insert(
+        non_member_cid,
+        LocalReadWatermark {
+            created_at: d1.created_at,
+            message_id: d1_id,
+        },
+    );
+    let rpc_counts = supabase
+        .rpc_count_unread_after_watermarks(
+            &sess_before.supabase_access_token,
+            alice_uid,
+            &rpc_wms,
+        )
+        .await
+        .expect("rpc_count_unread_after_watermarks");
+    assert_eq!(rpc_counts.get(&dm_cid).copied(), Some(1));
+    assert_eq!(rpc_counts.get(&g1_cid).copied(), Some(0));
+    assert!(!rpc_counts.contains_key(&non_member_cid));
+
+    // Apply partial watermarks to Alice's session and assert compute_total_unread == 4.
+    let mut partial = HashMap::new();
+    partial.insert(
+        dm_cid,
+        LocalReadWatermark {
+            created_at: d1.created_at,
+            message_id: d1_id,
+        },
+    );
+    partial.insert(
+        g1_cid,
+        LocalReadWatermark {
+            created_at: g1_2.created_at,
+            message_id: g1_2_id,
+        },
+    );
+    alice
+        .mutate_session_for_user(alice_uid, move |cur| {
+            cur.local_read_watermarks = partial;
+        })
+        .await
+        .expect("save partial watermarks");
+    let sess_partial = alice.active_session().expect("alice partial sess");
+    assert_eq!(
+        compute_total_unread(&alice, &sess_partial)
+            .await
+            .expect("total unread after partial watermarks"),
+        4
+    );
+
+    // Mark all read with receipts off must update watermarks for all 3 conversations to their latest message.
+    conversation_mark_all_read_core(&alice)
+        .await
+        .expect("mark all read");
+    let sess_after = alice.active_session().expect("alice after mark all read");
+    assert_eq!(
+        compute_total_unread(&alice, &sess_after)
+            .await
+            .expect("total unread after mark all read"),
+        0
+    );
+    assert_eq!(
+        sess_after
+            .local_read_watermarks
+            .get(&dm_cid)
+            .map(|w| w.message_id),
+        Some(Uuid::parse_str(&bob_removed.id).expect("bob_removed uuid"))
+    );
+    assert_eq!(
+        sess_after
+            .local_read_watermarks
+            .get(&g1_cid)
+            .map(|w| w.message_id),
+        Some(g1_2_id)
+    );
+    assert_eq!(
+        sess_after
+            .local_read_watermarks
+            .get(&g2_cid)
+            .map(|w| w.message_id),
+        Some(g2_3_id)
+    );
+    assert!(
+        supabase.local_store.lock().expect("store").reads.is_empty(),
+        "no server read receipts may be sent when send_read_receipts=false"
+    );
 }

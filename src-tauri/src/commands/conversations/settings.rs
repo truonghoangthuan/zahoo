@@ -113,28 +113,22 @@ pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, Ap
         .send_read_receipts;
 
     if !send_receipts {
-        let convs = state
+        let latest_rows = state
             .supabase
-            .list_conversations_for_user(&sess.supabase_access_token, sess.user_id)
+            .rpc_get_latest_messages_for_user(&sess.supabase_access_token, sess.user_id)
             .await?;
-        let mut updates = Vec::new();
-        for conv in convs {
-            if let Ok(rows) = state
-                .supabase
-                .list_messages(&sess.supabase_access_token, conv.id, 1, None, None)
-                .await
-            {
-                if let Some(last) = rows.into_iter().next() {
-                    updates.push((
-                        conv.id,
-                        crate::platform::dpapi::LocalReadWatermark {
-                            created_at: last.created_at,
-                            message_id: last.id,
-                        },
-                    ));
-                }
-            }
-        }
+        let updates: Vec<(Uuid, crate::platform::dpapi::LocalReadWatermark)> = latest_rows
+            .into_iter()
+            .map(|last| {
+                (
+                    last.conversation_id,
+                    crate::platform::dpapi::LocalReadWatermark {
+                        created_at: last.created_at,
+                        message_id: last.id,
+                    },
+                )
+            })
+            .collect();
         state
             .mutate_session_if_dirty(sess.user_id, move |cur| {
                 let mut changed = false;
