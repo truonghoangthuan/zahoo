@@ -54,6 +54,10 @@ where
                     200 => "200 OK",
                     400 => "400 Bad Request",
                     401 => "401 Unauthorized",
+                    403 => "403 Forbidden",
+                    429 => "429 Too Many Requests",
+                    502 => "502 Bad Gateway",
+                    503 => "503 Service Unavailable",
                     _ => "500 Internal Server Error",
                 };
                 let resp = format!(
@@ -709,5 +713,274 @@ async fn auth_restore_session_mid_restore_lock_returns_locked_not_unlocked() {
     assert!(
         matches!(dto.status, SessionRestoreStatus::Locked),
         "mid-restore lock must return Locked, not Unlocked"
+    );
+}
+
+#[tokio::test]
+async fn auth_refresh_502_503_429_returns_network_error_and_preserves_dpapi_session() {
+    use private_talk_lib::platform::dpapi::{
+        LocalReadWatermark, SavedBookmarkEntry, TimedMuteEntry, ConversationAlertMode,
+    };
+
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_id = Uuid::new_v4();
+    let conv_id = Uuid::new_v4();
+    let msg_id = Uuid::new_v4();
+    let expired_jwt = make_test_jwt(1_000);
+
+    let status_code = Arc::new(AtomicUsize::new(503));
+    let status_code_srv = Arc::clone(&status_code);
+    let url = spawn_mock_supabase(move |line, _| {
+        if line.starts_with("POST /auth/v1/token?grant_type=refresh_token") {
+            let code = status_code_srv.load(Ordering::SeqCst) as u16;
+            return (code, format!(r#"{{"error":"http_{code}"}}"#));
+        }
+        (404, "{}".to_string())
+    })
+    .await;
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url,
+        anon_key: "anon".to_string(),
+    }));
+    let state = AppState::new_for_test(session_path.clone(), client);
+    let now = Utc::now();
+    let mut initial = sample_session(user_id, expired_jwt, "refresh-keep".to_string());
+    initial.saved_bookmarks.push(SavedBookmarkEntry {
+        conversation_id: conv_id,
+        message_id: msg_id,
+        sender_id: user_id,
+        sender_display_name: "Alice".to_string(),
+        text_preview: Some("keep me".to_string()),
+        attachment_file_name: None,
+        attachment_is_spoiler: false,
+        expires_at: None,
+        message_created_at: now,
+        saved_at: now,
+    });
+    initial.local_read_watermarks.insert(
+        conv_id,
+        LocalReadWatermark {
+            created_at: now,
+            message_id: msg_id,
+        },
+    );
+    initial.timed_mutes.insert(
+        conv_id,
+        TimedMuteEntry {
+            muted_until: now + chrono::Duration::hours(1),
+            previous_mode: ConversationAlertMode::All,
+        },
+    );
+    save_session_to_path(&session_path, &initial).expect("save dpapi");
+    *state.session.lock().expect("session") = Some(initial);
+
+    for transient in [503usize, 502, 429] {
+        status_code.store(transient, Ordering::SeqCst);
+        let err = state
+            .refresh_session_tokens_coordinated(user_id, false)
+            .await
+            .err()
+            .expect("transient error must fail");
+        assert_eq!(err.code, "NETWORK_ERROR", "status {transient} must map to NETWORK_ERROR");
+        assert!(session_path.exists(), "status {transient} must preserve session.dpapi");
+        let active = state.active_session().expect("in-memory session preserved");
+        assert_eq!(active.saved_bookmarks.len(), 1);
+        assert!(active.local_read_watermarks.contains_key(&conv_id));
+        assert!(active.timed_mutes.contains_key(&conv_id));
+    }
+
+    // 400 and 401 (and 403) MUST delete session.dpapi and clear in-memory session.
+    for rejected in [400usize, 401, 403] {
+        let sess = sample_session(user_id, make_test_jwt(1_000), "refresh-revoked".to_string());
+        save_session_to_path(&session_path, &sess).expect("save dpapi");
+        *state.session.lock().expect("session") = Some(sess);
+        status_code.store(rejected, Ordering::SeqCst);
+        let err = state
+            .refresh_session_tokens_coordinated(user_id, false)
+            .await
+            .err()
+            .expect("rejected error must fail");
+        assert_eq!(err.code, "AUTH_REJECTED", "status {rejected} must map to AUTH_REJECTED");
+        assert!(state.active_session().is_err(), "status {rejected} must clear in-memory session");
+        assert!(!session_path.exists(), "status {rejected} must delete session.dpapi");
+    }
+}
+
+#[tokio::test]
+async fn refresh_session_tokens_coordinated_force_refreshes_non_expiring_rejected_jwt() {
+    let dir = tempdir().expect("tempdir");
+    let session_path = dir.path().join("session.dpapi");
+    let user_id = Uuid::new_v4();
+    let rejected_jwt = make_test_jwt(Utc::now().timestamp() + 3600);
+    let fresh_jwt = make_test_jwt(Utc::now().timestamp() + 7200);
+    let fresh_jwt_srv = fresh_jwt.clone();
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let refresh_calls_srv = Arc::clone(&refresh_calls);
+
+    let url = spawn_mock_supabase(move |line, _| {
+        if line.starts_with("POST /auth/v1/token?grant_type=refresh_token") {
+            refresh_calls_srv.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                serde_json::json!({
+                    "access_token": fresh_jwt_srv,
+                    "refresh_token": "refresh-rotated",
+                    "user": { "id": user_id }
+                })
+                .to_string(),
+            );
+        }
+        (404, "{}".to_string())
+    })
+    .await;
+
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url,
+        anon_key: "anon".to_string(),
+    }));
+    let state = AppState::new_for_test(session_path.clone(), client);
+    let initial = sample_session(user_id, rejected_jwt.clone(), "refresh-1".to_string());
+    save_session_to_path(&session_path, &initial).expect("save dpapi");
+    *state.session.lock().expect("session") = Some(initial);
+
+    let refreshed = state
+        .refresh_session_tokens_coordinated_force(user_id, false, Some(&rejected_jwt))
+        .await
+        .expect("force refresh succeeds");
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(refreshed.supabase_access_token, fresh_jwt);
+    assert_eq!(refreshed.supabase_refresh_token, "refresh-rotated");
+
+    // Second call passing the stale rejected JWT must short-circuit without double-refreshing.
+    let second = state
+        .refresh_session_tokens_coordinated_force(user_id, false, Some(&rejected_jwt))
+        .await
+        .expect("second call short-circuits");
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second.supabase_access_token, fresh_jwt);
+}
+
+#[tokio::test]
+async fn login_and_recovery_fail_closed_when_profile_public_keys_mismatch_backup() {
+    use private_talk_lib::commands::auth::{
+        auth_generate_recovery_key_core, auth_login_hydrated_core,
+        auth_recover_account_hydrated_core, auth_register_core, LoginArgs, RegisterArgs,
+    };
+
+    let dir = tempdir().expect("tempdir");
+    let backend = SupabaseClient::new_local();
+    let reg_state = AppState::new_for_test(dir.path().join("reg.dpapi"), backend.clone());
+    let registered = auth_register_core(
+        &reg_state,
+        RegisterArgs {
+            username: "pin_alice".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register");
+    let alice_id = Uuid::parse_str(&registered.id).expect("uuid");
+    let recovery = auth_generate_recovery_key_core(&reg_state, "alice-password-123")
+        .await
+        .expect("generate recovery key");
+
+    // Flip 1 byte in profiles.public_sign_key -> login must fail closed.
+    let original_sign_key = {
+        let mut store = backend.local_store.lock().expect("local store");
+        let profile = store.profiles.get_mut(&alice_id).expect("profile");
+        let orig = profile.public_sign_key.clone();
+        profile.public_sign_key[0] ^= 0xFF;
+        orig
+    };
+
+    let login_state = AppState::new_for_test(dir.path().join("login.dpapi"), backend.clone());
+    let login_err = auth_login_hydrated_core(
+        &login_state,
+        LoginArgs {
+            username: "pin_alice".into(),
+            password: "alice-password-123".into(),
+        },
+    )
+    .await
+    .expect_err("mismatched public_sign_key must fail login");
+    assert_eq!(login_err.code, "VERIFICATION_FAILED");
+    assert!(!dir.path().join("login.dpapi").exists());
+
+    // Restore public_sign_key, flip 1 byte in profiles.public_enc_key -> recovery must fail closed.
+    {
+        let mut store = backend.local_store.lock().expect("local store");
+        let profile = store.profiles.get_mut(&alice_id).expect("profile");
+        profile.public_sign_key = original_sign_key;
+        profile.public_enc_key[0] ^= 0xFF;
+    }
+
+    let recover_state = AppState::new_for_test(dir.path().join("recover.dpapi"), backend.clone());
+    let recover_err = auth_recover_account_hydrated_core(
+        &recover_state,
+        "pin_alice",
+        &recovery.recovery_key,
+        "new-alice-password-456",
+    )
+    .await
+    .expect_err("mismatched public_enc_key must fail recovery");
+    assert_eq!(recover_err.code, "VERIFICATION_FAILED");
+    assert!(!dir.path().join("recover.dpapi").exists());
+}
+
+#[tokio::test]
+async fn profile_update_rejects_empty_or_non_image_file_with_png_extension() {
+    use private_talk_lib::commands::auth::{
+        auth_register_core, profile_update_core, ProfileUpdateArgs, RegisterArgs,
+    };
+
+    let dir = tempdir().expect("tempdir");
+    let backend = SupabaseClient::new_local();
+    let state = AppState::new_for_test(dir.path().join("session.dpapi"), backend);
+    auth_register_core(
+        &state,
+        RegisterArgs {
+            username: "avatar_alice".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register");
+
+    let empty_png = dir.path().join("empty.png");
+    std::fs::write(&empty_png, b"").expect("write empty.png");
+    let err_empty = profile_update_core(
+        &state,
+        ProfileUpdateArgs {
+            display_name: None,
+            avatar_file_path: Some(empty_png.to_string_lossy().into_owned()),
+        },
+    )
+    .await
+    .expect_err("empty.png must be rejected");
+    assert!(
+        err_empty.code == "UNSUPPORTED_MEDIA" || err_empty.code == "INVALID_MEDIA",
+        "unexpected error code for empty.png: {}",
+        err_empty.code
+    );
+
+    let spoof_png = dir.path().join("spoof.png");
+    std::fs::write(&spoof_png, b"<html>fake</html>").expect("write spoof.png");
+    let err_spoof = profile_update_core(
+        &state,
+        ProfileUpdateArgs {
+            display_name: None,
+            avatar_file_path: Some(spoof_png.to_string_lossy().into_owned()),
+        },
+    )
+    .await
+    .expect_err("spoof.png must be rejected");
+    assert!(
+        err_spoof.code == "UNSUPPORTED_MEDIA" || err_spoof.code == "INVALID_MEDIA",
+        "unexpected error code for spoof.png: {}",
+        err_spoof.code
     );
 }

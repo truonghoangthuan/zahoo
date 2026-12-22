@@ -213,7 +213,10 @@ impl SupabaseClient {
                 .map_err(|_| SupabaseError::NetworkError)?;
 
             if !resp.status().is_success() {
-                return Err(SupabaseError::AuthRejected("session expired"));
+                return match resp.status().as_u16() {
+                    400 | 401 | 403 => Err(SupabaseError::AuthRejected("session expired")),
+                    _ => Err(SupabaseError::NetworkError),
+                };
             }
 
             let body: AuthResponseBody = resp

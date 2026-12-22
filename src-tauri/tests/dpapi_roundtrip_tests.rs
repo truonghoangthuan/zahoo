@@ -125,3 +125,98 @@ fn windows_dpapi_session_roundtrip_and_tamper_rejection() {
     delete_session_at_path(&session_path).expect("delete session");
     assert!(load_session_from_path(&session_path).expect("missing").is_none());
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn corrupted_dpapi_sidecars_self_heal_on_restore_login_and_unlock() {
+    use private_talk_lib::commands::auth::{
+        auth_lock_session_core, auth_login_hydrated_core, auth_register_core,
+        auth_restore_session_state_core, auth_unlock_session_core, LoginArgs, RegisterArgs,
+    };
+    use private_talk_lib::commands::{AppState, SessionRestoreStatus};
+    use private_talk_lib::platform::dpapi::{
+        contact_nicknames_path, emoji_prefs_path, phone_drop_pairing_path,
+    };
+    use private_talk_lib::supabase::SupabaseClient;
+
+    let dir = tempdir().expect("temp dir");
+    let session_path = dir.path().join("session.dpapi");
+    let backend = SupabaseClient::new_local();
+    let state = AppState::new_for_test(session_path.clone(), backend.clone());
+
+    let registered = auth_register_core(
+        &state,
+        RegisterArgs {
+            username: "sidecar_alice".into(),
+            password: "alice-password-123".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register");
+    let uid = Uuid::parse_str(&registered.id).expect("uuid");
+
+    let nicks_path = contact_nicknames_path(&session_path, uid);
+    let emoji_path = emoji_prefs_path(&session_path, uid);
+    let drop_path = phone_drop_pairing_path(&session_path, uid);
+
+    let corrupt_all = || {
+        fs::write(&nicks_path, b"corrupt-nicknames-bytes").expect("corrupt nicks");
+        fs::write(&emoji_path, b"corrupt-emoji-bytes").expect("corrupt emoji");
+        fs::write(&drop_path, b"corrupt-phone-drop-bytes").expect("corrupt drop");
+    };
+
+    // 1. Restore session self-heals all three corrupted sidecars.
+    corrupt_all();
+    let restore_state = AppState::new_for_test(session_path.clone(), backend.clone());
+    let restored = auth_restore_session_state_core(&restore_state)
+        .await
+        .expect("restore must self-heal corrupted sidecars");
+    assert_eq!(restored.status, SessionRestoreStatus::Unlocked);
+    assert!(!nicks_path.exists());
+    assert!(!emoji_path.exists());
+    assert!(!drop_path.exists());
+    let sess = restore_state.active_session().expect("active");
+    assert!(sess.contact_nicknames.is_empty());
+    assert!(sess.quick_send_emojis.is_empty());
+    assert!(sess.quick_reaction_emojis.is_empty());
+    assert!(sess.phone_drop_pairing.is_none());
+
+    // 2. Unlock session self-heals all three corrupted sidecars.
+    auth_lock_session_core(&restore_state).await.expect("lock");
+    corrupt_all();
+    let unlocked = auth_unlock_session_core(&restore_state, "alice-password-123")
+        .await
+        .expect("unlock must self-heal corrupted sidecars");
+    assert_eq!(unlocked.status, SessionRestoreStatus::Unlocked);
+    assert!(!nicks_path.exists());
+    assert!(!emoji_path.exists());
+    assert!(!drop_path.exists());
+    let sess = restore_state.active_session().expect("active");
+    assert!(sess.contact_nicknames.is_empty());
+    assert!(sess.quick_send_emojis.is_empty());
+    assert!(sess.quick_reaction_emojis.is_empty());
+    assert!(sess.phone_drop_pairing.is_none());
+
+    // 3. Login hydrated self-heals all three corrupted sidecars.
+    corrupt_all();
+    let login_state = AppState::new_for_test(session_path.clone(), backend);
+    let logged = auth_login_hydrated_core(
+        &login_state,
+        LoginArgs {
+            username: "sidecar_alice".into(),
+            password: "alice-password-123".into(),
+        },
+    )
+    .await
+    .expect("login must self-heal corrupted sidecars");
+    assert_eq!(logged.status, SessionRestoreStatus::Unlocked);
+    assert!(!nicks_path.exists());
+    assert!(!emoji_path.exists());
+    assert!(!drop_path.exists());
+    let sess = login_state.active_session().expect("active");
+    assert!(sess.contact_nicknames.is_empty());
+    assert!(sess.quick_send_emojis.is_empty());
+    assert!(sess.quick_reaction_emojis.is_empty());
+    assert!(sess.phone_drop_pairing.is_none());
+}

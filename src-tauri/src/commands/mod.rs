@@ -287,6 +287,16 @@ impl AppState {
         expected_user_id: Uuid,
         allow_locked: bool,
     ) -> Result<DpapiProtectedSession, AppError> {
+        self.refresh_session_tokens_coordinated_force(expected_user_id, allow_locked, None)
+            .await
+    }
+
+    pub async fn refresh_session_tokens_coordinated_force(
+        &self,
+        expected_user_id: Uuid,
+        allow_locked: bool,
+        force_if_token_equals: Option<&str>,
+    ) -> Result<DpapiProtectedSession, AppError> {
         let _guard = self.refresh_lock.lock().await;
         let current = self.active_session()?;
         if current.user_id != expected_user_id {
@@ -295,7 +305,9 @@ impl AppState {
         if current.is_locked && !allow_locked {
             return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
         }
-        if !jwt_is_expiring(&current.supabase_access_token, 60) {
+        let force_refresh = force_if_token_equals
+            .is_some_and(|tok| tok == current.supabase_access_token.as_str());
+        if !jwt_is_expiring(&current.supabase_access_token, 60) && !force_refresh {
             return Ok(current);
         }
 
