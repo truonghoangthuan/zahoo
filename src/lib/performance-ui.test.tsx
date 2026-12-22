@@ -1178,4 +1178,228 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       unsubLastActive();
     }
   });
+
+  it("reconciles stale lastActiveByUser on refresh and presence updates while preserving explicit null privacy overrides", async () => {
+    const {
+      createPresenceAndTypingStore,
+      defaultPresenceAndTypingStore,
+      resolveEffectiveLastActive,
+    } = await import("../hooks/usePresenceAndTypingStore");
+    const { ChatHeader } = await import("../components/chat/ChatHeader");
+
+    const now = Date.now();
+    const t1 = new Date(now - 30 * 60_000).toISOString();
+    const t2 = new Date(now - 5 * 60_000).toISOString();
+    const t3 = new Date(now - 1 * 60_000).toISOString();
+
+    const store = createPresenceAndTypingStore();
+    const lastActiveSpy = vi.fn();
+    const unsub = store.subscribeLastActiveByUser(lastActiveSpy);
+
+    try {
+      // 1. Stale T1 in lastActiveByUser must not shadow newer T2 from presence_by_user or member/contact.
+      store.setLastActiveSnapshot({ u2: t1 });
+      expect(lastActiveSpy).toHaveBeenCalledTimes(1);
+      expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), t2, t1)).toBe(t2);
+      expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), undefined, t2)).toBe(t2);
+
+      // 2. Refresh delivering equal/newer T2 evicts stale T1 entry so future server refreshes are never shadowed.
+      store.reconcileLastActiveSnapshot({ u2: t2 });
+      expect(store.getLastActiveByUser()).toEqual({});
+      expect(lastActiveSpy).toHaveBeenCalledTimes(2);
+      expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), undefined, t2)).toBe(t2);
+
+      // 3. Stale in-flight refresh (T1) must not clobber newer realtime T2.
+      store.setLastActiveSnapshot({ u2: t2 });
+      expect(lastActiveSpy).toHaveBeenCalledTimes(3);
+      store.reconcileLastActiveSnapshot({ u2: t1 });
+      expect(store.getLastActiveByUser()).toEqual({ u2: t2 });
+      expect(lastActiveSpy).toHaveBeenCalledTimes(3);
+
+      // 4. Explicit null privacy override survives refresh reconciliation and shadows presence_by_user/member timestamps.
+      store.setLastActiveSnapshot({ u2: null });
+      expect(lastActiveSpy).toHaveBeenCalledTimes(4);
+      store.reconcileLastActiveSnapshot({ u2: t2 });
+      expect(store.getLastActiveByUser()).toEqual({ u2: null });
+      expect(lastActiveSpy).toHaveBeenCalledTimes(4);
+      expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), t2, t2)).toBeNull();
+
+      // 5. Explicit new timestamp from last_active_by_user lifts the null privacy override.
+      store.setLastActiveSnapshot({ u2: t3 });
+      expect(store.getLastActiveByUser()).toEqual({ u2: t3 });
+      expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), t2, t2)).toBe(t3);
+
+      // 6. ChatHeader renders newer presence_by_user timestamp over stale T1, and hides timestamp on explicit null.
+      const baseDm = {
+        id: "dm-1",
+        is_group: false,
+        name: null,
+        host_id: null,
+        current_epoch: 1,
+        needs_rekey: false,
+        channel_fingerprint: null,
+        members: [
+          {
+            user_id: "me",
+            username: "me",
+            display_name: "Me",
+            avatar_url: null,
+            is_online: true,
+            availability: "available" as const,
+            status_note: null,
+            is_host: false,
+            joined_at: "",
+          },
+          {
+            user_id: "u2",
+            username: "bob",
+            display_name: "Bob",
+            avatar_url: null,
+            is_online: false,
+            availability: "offline" as const,
+            status_note: null,
+            last_active_at: t1,
+            is_host: false,
+            joined_at: "",
+          },
+        ],
+        latest_preview: null,
+        latest_timestamp: null,
+        unread_count: 0,
+        is_self: false,
+        unread_attention_message_ids: [],
+        updated_at: "",
+      };
+
+      defaultPresenceAndTypingStore.setLastActiveSnapshot({ u2: t1 });
+      const newerFromPresenceHtml = renderToStaticMarkup(
+        <ChatHeader
+          conversation={baseDm}
+          currentUserId="me"
+          onlineUserIds={new Set()}
+          presenceByUser={{
+            u2: { availability: "offline", status_note: null, last_active_at: t2 },
+          }}
+          inspectorOpen={false}
+          pinnedCount={0}
+          searchOpen={false}
+          onToggleInspector={() => {}}
+          onToggleSearch={() => {}}
+          onOpenGroupDrawer={() => {}}
+        />
+      );
+      expect(newerFromPresenceHtml).toContain("Active 5m ago");
+      expect(newerFromPresenceHtml).not.toContain("Active 30m ago");
+
+      defaultPresenceAndTypingStore.setLastActiveSnapshot({ u2: null });
+      const privacyHiddenHtml = renderToStaticMarkup(
+        <ChatHeader
+          conversation={{
+            ...baseDm,
+            members: [
+              baseDm.members[0],
+              { ...baseDm.members[1], last_active_at: t2 },
+            ],
+          }}
+          currentUserId="me"
+          onlineUserIds={new Set()}
+          presenceByUser={{
+            u2: { availability: "offline", status_note: null, last_active_at: t2 },
+          }}
+          inspectorOpen={false}
+          pinnedCount={0}
+          searchOpen={false}
+          onToggleInspector={() => {}}
+          onToggleSearch={() => {}}
+          onOpenGroupDrawer={() => {}}
+        />
+      );
+      expect(privacyHiddenHtml).toContain("Offline");
+      expect(privacyHiddenHtml).not.toContain("Active 5m ago");
+    } finally {
+      unsub();
+      defaultPresenceAndTypingStore.resetPresenceAndTyping();
+    }
+
+    // 7. End-to-end App refreshContactsAndConversations reconciles stale T1 -> T2 and preserves explicit null.
+    let currentContactLastActive = t1;
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "contact_list") {
+          return [
+            {
+              id: "u2",
+              username: "bob",
+              display_name: "Bob",
+              avatar_url: null,
+              is_online: false,
+              availability: "offline",
+              status_note: null,
+              last_active_at: currentContactLastActive,
+            },
+          ];
+        }
+        if (cmd === "contact_list_requests") return { incoming: [], outgoing: [], blocked: [] };
+        if (cmd === "conversation_list") return [sampleConv];
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    const { defaultPresenceAndTypingStore: appStore } = await import(
+      "../hooks/usePresenceAndTypingStore"
+    );
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+
+      const presenceListeners = harness.eventListeners.get("realtime:presence_changed") ?? [];
+      const contactAddedListeners = harness.eventListeners.get("realtime:contact_added") ?? [];
+      expect(presenceListeners.length).toBeGreaterThan(0);
+      expect(contactAddedListeners.length).toBeGreaterThan(0);
+
+      presenceListeners.forEach((cb) =>
+        cb({
+          payload: {
+            online_user_ids: [],
+            presence_by_user: {},
+            last_active_by_user: { u2: t1 },
+          },
+        })
+      );
+      expect(appStore.getLastActiveByUser()).toEqual({ u2: t1 });
+
+      currentContactLastActive = t2;
+      contactAddedListeners.forEach((cb) => cb({ payload: {} }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(appStore.getLastActiveByUser()).toEqual({});
+
+      presenceListeners.forEach((cb) =>
+        cb({
+          payload: {
+            online_user_ids: [],
+            presence_by_user: {},
+            last_active_by_user: { u2: null },
+          },
+        })
+      );
+      expect(appStore.getLastActiveByUser()).toEqual({ u2: null });
+
+      currentContactLastActive = t3;
+      contactAddedListeners.forEach((cb) => cb({ payload: {} }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(appStore.getLastActiveByUser()).toEqual({ u2: null });
+    } finally {
+      appStore.resetPresenceAndTyping();
+      harness.cleanup();
+    }
+  });
 });

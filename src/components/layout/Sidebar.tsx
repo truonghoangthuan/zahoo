@@ -52,6 +52,7 @@ import {
 import { SidebarRow } from "./SidebarRow";
 import { buildConversationContextMenuItems } from "./sidebarContextMenu";
 import {
+  resolveEffectiveLastActive,
   useLastActiveByUser,
   useOnlineUserIdSet,
   usePresenceByUser,
@@ -735,12 +736,12 @@ export const Sidebar = memo(function Sidebar({
                           <div className="text-[0.84375rem] leading-5 font-semibold truncate">{resolvedName}</div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
                             {(() => {
-                              const lastActiveRaw = Object.prototype.hasOwnProperty.call(
+                              const lastActiveRaw = resolveEffectiveLastActive(
+                                c.id,
                                 lastActiveByUser,
-                                c.id
-                              )
-                                ? lastActiveByUser[c.id]
-                                : c.last_active_at;
+                                effectivePresenceByUser[c.id]?.last_active_at,
+                                c.last_active_at
+                              );
                               const lastActive = !online ? formatLastActiveLabel(lastActiveRaw) : null;
                               return lastActive ? `@${c.username} · ${lastActive}` : `@${c.username}`;
                             })()}

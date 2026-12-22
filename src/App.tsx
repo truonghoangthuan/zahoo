@@ -50,7 +50,9 @@ import { useSessionLifecycle, type ActiveModal, type NicknameTarget } from "./ho
 import { useWindowFocusShield } from "./hooks/useWindowFocusShield";
 import {
   clearTypingForConversation,
+  reconcileLastActiveSnapshot,
   resetPresenceAndTyping,
+  resolveEffectiveLastActive,
   setLastActiveSnapshot,
   setPresenceSnapshot,
   setTypingForConversation,
@@ -761,6 +763,23 @@ export function App() {
       tauriClient.conversationList(),
     ]);
     if (sessionEpochRef.current !== epoch) return;
+    const serverLastActive: Record<string, string> = {};
+    const recordServerLastActive = (userId: string, value: string | null | undefined) => {
+      if (typeof value !== "string") return;
+      const existing = serverLastActive[userId];
+      serverLastActive[userId] = existing
+        ? resolveEffectiveLastActive(userId, {}, existing, value) ?? value
+        : value;
+    };
+    for (const c of cList) {
+      recordServerLastActive(c.id, c.last_active_at);
+    }
+    for (const conv of convList) {
+      for (const m of conv.members) {
+        recordServerLastActive(m.user_id, m.last_active_at);
+      }
+    }
+    reconcileLastActiveSnapshot(serverLastActive);
     setContacts(cList);
     setContactRequests(reqOverview);
     setConversations(convList);

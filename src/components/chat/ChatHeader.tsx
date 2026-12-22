@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
 import {
+  resolveEffectiveLastActive,
   useLastActiveByUser,
   useOnlineUserIdSet,
   usePresenceByUser,
@@ -89,9 +90,12 @@ export const ChatHeader = memo(function ChatHeader({
   const peerMeta = peerPresence ? getPresenceMeta(peerPresence.availability) : null;
 
   const peerLastActiveRaw = peer
-    ? Object.prototype.hasOwnProperty.call(lastActiveByUser, peer.user_id)
-      ? lastActiveByUser[peer.user_id]
-      : peerPresence?.last_active_at ?? peer.last_active_at
+    ? resolveEffectiveLastActive(
+        peer.user_id,
+        lastActiveByUser,
+        peerPresence?.last_active_at,
+        peer.last_active_at
+      )
     : null;
   const peerLastActive =
     !conversation.is_group && !isOnline

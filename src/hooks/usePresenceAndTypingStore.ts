@@ -55,6 +55,49 @@ function arePresenceMapsEqual(
   return true;
 }
 
+function parseTimestampMs(value: string): number {
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
+function isTimestampEqualOrNewer(candidate: string, baseline: string): boolean {
+  if (candidate === baseline) return true;
+  const candidateMs = parseTimestampMs(candidate);
+  const baselineMs = parseTimestampMs(baseline);
+  if (candidateMs === Number.NEGATIVE_INFINITY && baselineMs === Number.NEGATIVE_INFINITY) {
+    return candidate >= baseline;
+  }
+  return candidateMs >= baselineMs;
+}
+
+function pickNewerTimestamp(current: string, candidate: string): string {
+  const currentMs = parseTimestampMs(current);
+  const candidateMs = parseTimestampMs(candidate);
+  if (currentMs === Number.NEGATIVE_INFINITY && candidateMs === Number.NEGATIVE_INFINITY) {
+    return candidate > current ? candidate : current;
+  }
+  return candidateMs > currentMs ? candidate : current;
+}
+
+export function resolveEffectiveLastActive(
+  userId: string,
+  lastActiveByUser: Record<string, string | null>,
+  ...fallbacks: Array<string | null | undefined>
+): string | null {
+  const hasOverride = Object.prototype.hasOwnProperty.call(lastActiveByUser, userId);
+  const overrideVal = hasOverride ? lastActiveByUser[userId] : undefined;
+  // Preserve explicit null privacy overrides even if presence_by_user or refreshed records carry a timestamp.
+  if (overrideVal === null) {
+    return null;
+  }
+  let best: string | null = typeof overrideVal === "string" ? overrideVal : null;
+  for (const candidate of fallbacks) {
+    if (typeof candidate !== "string") continue;
+    best = best === null ? candidate : pickNewerTimestamp(best, candidate);
+  }
+  return best;
+}
+
 function notifyAll(listeners: Set<Listener> | undefined): void {
   if (!listeners || listeners.size === 0) return;
   for (const listener of Array.from(listeners)) {
@@ -82,6 +125,9 @@ export interface PresenceAndTypingStore {
     presenceByUser?: Record<string, PresenceStateDto>
   ) => void;
   setLastActiveSnapshot: (lastActiveByUser: Record<string, string | null>) => void;
+  reconcileLastActiveSnapshot: (
+    serverLastActive: Record<string, string | null | undefined>
+  ) => void;
   resetPresenceAndTyping: () => void;
 }
 
@@ -195,6 +241,35 @@ export function createPresenceAndTypingStore(): PresenceAndTypingStore {
     }
   };
 
+  const reconcileLastActiveSnapshot = (
+    serverLastActive: Record<string, string | null | undefined>
+  ): void => {
+    const existingKeys = Object.keys(lastActiveByUser);
+    if (existingKeys.length === 0) return;
+
+    let changed = false;
+    let next: Record<string, string | null> | null = null;
+    for (const key of existingKeys) {
+      const cachedVal = lastActiveByUser[key];
+      // Preserve explicit null privacy overrides until a fresh last_active_by_user event arrives.
+      if (cachedVal === null) continue;
+      if (!Object.prototype.hasOwnProperty.call(serverLastActive, key)) continue;
+      const serverVal = serverLastActive[key];
+      if (typeof serverVal !== "string") continue;
+      if (isTimestampEqualOrNewer(serverVal, cachedVal)) {
+        if (!next) {
+          next = { ...lastActiveByUser };
+        }
+        delete next[key];
+        changed = true;
+      }
+    }
+    if (changed && next) {
+      lastActiveByUser = Object.keys(next).length === 0 ? EMPTY_LAST_ACTIVE_BY_USER : next;
+      notifyAll(lastActiveListeners);
+    }
+  };
+
   const resetPresenceAndTyping = (): void => {
     const changedTypingConvIds = Array.from(typingByConv.keys());
     typingByConv.clear();
@@ -246,6 +321,7 @@ export function createPresenceAndTypingStore(): PresenceAndTypingStore {
     clearTypingForConversation,
     setPresenceSnapshot,
     setLastActiveSnapshot,
+    reconcileLastActiveSnapshot,
     resetPresenceAndTyping,
   };
 }
@@ -267,6 +343,10 @@ export const setPresenceSnapshot = (
 
 export const setLastActiveSnapshot = (lastActiveByUser: Record<string, string | null>): void =>
   defaultPresenceAndTypingStore.setLastActiveSnapshot(lastActiveByUser);
+
+export const reconcileLastActiveSnapshot = (
+  serverLastActive: Record<string, string | null | undefined>
+): void => defaultPresenceAndTypingStore.reconcileLastActiveSnapshot(serverLastActive);
 
 export const resetPresenceAndTyping = (): void =>
   defaultPresenceAndTypingStore.resetPresenceAndTyping();

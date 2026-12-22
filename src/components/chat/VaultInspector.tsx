@@ -24,6 +24,7 @@ import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } fro
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import {
+  resolveEffectiveLastActive,
   useLastActiveByUser,
   useOnlineUserIdSet,
   usePresenceByUser,
@@ -906,12 +907,12 @@ export function VaultInspector({
                       ) : (
                         memberPresence.availability === "offline" &&
                         (() => {
-                          const lastActiveRaw = Object.prototype.hasOwnProperty.call(
+                          const lastActiveRaw = resolveEffectiveLastActive(
+                            member.user_id,
                             lastActiveByUser,
-                            member.user_id
-                          )
-                            ? lastActiveByUser[member.user_id]
-                            : member.last_active_at;
+                            memberPresence.last_active_at,
+                            member.last_active_at
+                          );
                           const lastActive = formatLastActiveLabel(lastActiveRaw);
                           return lastActive ? (
                             <span className="truncate text-xs text-[var(--text-muted)] block">
