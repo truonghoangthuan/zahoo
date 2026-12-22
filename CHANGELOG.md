@@ -5,6 +5,16 @@ All notable changes to Zahoo are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-22
+
+### 💎 Improvements
+- **Performance & Responsiveness**: Isolated typing and presence updates to prevent full-workspace re-renders, batched unread watermark counting, and streamlined sidebar lookups.
+- **Reliability**: Preserved local session state during transient refresh failures, self-healed corrupted DPAPI sidecar files, and made outbox paste staging atomic.
+
+### 🐞 Fixes
+- **Security & Integrity**: Hardened Supabase RLS/RPCs (`0020`), pinned account identity keys on login/recovery, verified avatar and attachment image magic bytes fail-closed, bounded download/WIC RAM usage, and expanded SSRF IPv6 protections.
+- **Realtime, Search & Phone Drop**: Fixed rapid room-switch disconnects, prevented message edits and spoilers from leaking into previews or search hits, deduplicated poll votes, guarded Phone Drop pairing overwrites, and fixed chat-switch/lock async races and timed-mute clearing.
+
 ## [1.4.0] - 2026-12-22
 
 ### ✨ New
