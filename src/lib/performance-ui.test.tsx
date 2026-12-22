@@ -1038,4 +1038,75 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       harness.cleanup();
     }
   });
+
+  it("keeps mute refs consistent when handleToggleMutedConversation runs in the same tick after VaultInspector timed-mute clear", async () => {
+    const prefsCalls: Array<Record<string, unknown> | undefined> = [];
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd, args) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "preferences_update") {
+          prefsCalls.push(args);
+          return basePrefs;
+        }
+        if (cmd === "contact_list") return [];
+        if (cmd === "contact_list_requests") return { incoming: [], outgoing: [], blocked: [] };
+        if (cmd === "conversation_list") return [sampleConv];
+        if (cmd === "message_load_initial") return { messages: [], pinned_messages: [] };
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      let tree = harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      tree = harness.render();
+
+      const sidebar = harness.findPropElement(
+        tree,
+        (p) => typeof p.onSelectConversation === "function" && typeof p.onToggleMuted === "function"
+      );
+      expect(sidebar).not.toBeNull();
+      (sidebar!.props.onSelectConversation as (cid: string) => void)("c1");
+      tree = harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      tree = harness.render();
+
+      const inspector = harness.findPropElement(
+        tree,
+        (p) => typeof p.onSetTimedMute === "function" && typeof p.onChangeAlertMode === "function"
+      );
+      const liveSidebar = harness.findPropElement(
+        tree,
+        (p) => typeof p.onSelectConversation === "function" && typeof p.onToggleMuted === "function"
+      );
+      expect(inspector).not.toBeNull();
+      expect(liveSidebar).not.toBeNull();
+
+      // Same-tick clear followed by toggle must see the cleared mute state immediately.
+      (inspector!.props.onSetTimedMute as (hours: number | null) => void)(null);
+      (liveSidebar!.props.onToggleMuted as (cid: string) => void)("c1");
+
+      expect(prefsCalls).toHaveLength(2);
+      expect(prefsCalls[0]).toMatchObject({
+        timedMutes: {},
+        conversationAlertModes: { c1: "mentions" },
+        mutedConversationIds: [],
+      });
+      expect(prefsCalls[1]).toMatchObject({
+        conversationAlertModes: { c1: "muted" },
+        mutedConversationIds: ["c1"],
+      });
+    } finally {
+      harness.cleanup();
+    }
+  });
 });

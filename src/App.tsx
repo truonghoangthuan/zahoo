@@ -309,6 +309,7 @@ export function App() {
   const handleSelectConversationRef = useRef<(conversationId: string) => void>(() => {});
   userRef.current = user;
   selectedConversationIdRef.current = selectedConversationId;
+  mutedConversationIdsRef.current = mutedConversationIds;
   conversationAlertModesRef.current = conversationAlertModes;
   notificationSoundEnabledRef.current = desktopPreferences.notification_sound_enabled;
   pinnedConversationIdsRef.current = pinnedConversationIds;
@@ -549,10 +550,6 @@ export function App() {
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
-
-  useEffect(() => {
-    mutedConversationIdsRef.current = mutedConversationIds;
-  }, [mutedConversationIds]);
 
   // Mirror the total unread message count into the window/document title
   // (e.g. "(3) Zahoo") so there's a way to tell at a glance whether anything
@@ -979,6 +976,7 @@ export function App() {
   });
   resetOnLogoutRef.current = () => {
     sessionEpochRef.current += 1;
+    selectedConversationIdRef.current = null;
     resetOnLogout();
   };
 
@@ -1613,6 +1611,9 @@ export function App() {
       delete nextTimed[cid];
       const nextModes = { ...curModes, [cid]: prevMode };
       const nextMuted = Object.entries(nextModes).filter(([, m]) => m === "muted").map(([id]) => id);
+      timedMutesRef.current = nextTimed;
+      conversationAlertModesRef.current = nextModes;
+      mutedConversationIdsRef.current = nextMuted;
       setTimedMutes(nextTimed);
       setConversationAlertModes(nextModes);
       setMutedConversationIds(nextMuted);
@@ -1635,6 +1636,9 @@ export function App() {
     const nextTimed = { ...curTimed, [cid]: entry };
     const nextModes = { ...curModes, [cid]: "muted" as const };
     const nextMuted = Array.from(new Set([...curMuted, cid]));
+    timedMutesRef.current = nextTimed;
+    conversationAlertModesRef.current = nextModes;
+    mutedConversationIdsRef.current = nextMuted;
     setTimedMutes(nextTimed);
     setConversationAlertModes(nextModes);
     setMutedConversationIds(nextMuted);

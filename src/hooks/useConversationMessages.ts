@@ -897,6 +897,7 @@ export function useConversationMessages({
   const resetOnLogout = useCallback(() => {
     loadSeqRef.current += 1;
     prewarmControllerRef.current?.invalidateAll();
+    selectedConvRef.current = null;
     prevSelectedConvRef.current = null;
     cancelPendingScroll();
     setMessages([]);
