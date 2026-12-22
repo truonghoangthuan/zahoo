@@ -1025,3 +1025,180 @@ it("anchors mention and emoji shortcode popovers at left-0 with listbox ARIA sem
   expect(emojiHtml).not.toContain("left-11");
   expect(emojiHtml).toContain('data-index="0"');
 });
+
+it("preserves staged pasted attachments when onTypingChange callback identity changes", async () => {
+  const states: unknown[] = [];
+  const refs: Array<{ current: unknown }> = [];
+  const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+  const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+  let cursor = 0;
+  const sameDeps = (a?: unknown[], b?: unknown[]) =>
+    Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+  const prevCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+
+  const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const createSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:paste-1");
+
+  const rafStub = (cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  };
+  (globalThis as Record<string, unknown>).requestAnimationFrame = rafStub;
+  (globalThis as Record<string, unknown>).cancelAnimationFrame = () => {};
+  (globalThis as Record<string, unknown>).window = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    requestAnimationFrame: rafStub,
+    cancelAnimationFrame: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).document = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  vi.resetModules();
+  vi.doMock("react", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("react")>();
+    return {
+      ...actual,
+      useState: <T,>(init: T | (() => T)) => {
+        const idx = cursor++;
+        if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+        return [
+          states[idx] as T,
+          (next: T | ((prev: T) => T)) => {
+            states[idx] = typeof next === "function" ? (next as (p: T) => T)(states[idx] as T) : next;
+          },
+        ] as const;
+      },
+      useRef: <T,>(init: T) => {
+        const idx = cursor++;
+        if (!(idx in refs)) refs[idx] = { current: init };
+        return refs[idx] as { current: T };
+      },
+      useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+        const idx = cursor++;
+        if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+        return memos[idx].value as T;
+      },
+      useCallback: <T,>(fn: T, deps?: unknown[]) => {
+        const idx = cursor++;
+        if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+        return memos[idx].value as T;
+      },
+      useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+        const idx = cursor++;
+        const prev = effects[idx];
+        if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+      },
+    };
+  });
+
+  const findElement = (node: unknown, pred: (el: { type: unknown; props: Record<string, unknown> }) => boolean): { type: unknown; props: Record<string, unknown> } | null => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findElement(child, pred);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    const el = node as { type?: unknown; props?: Record<string, unknown> };
+    if (el.props && pred(el as { type: unknown; props: Record<string, unknown> })) {
+      return el as { type: unknown; props: Record<string, unknown> };
+    }
+    return el.props?.children ? findElement(el.props.children, pred) : null;
+  };
+
+  try {
+    const { tauriClient } = await import("../../lib/tauri-client");
+    const stageSpy = vi.spyOn(tauriClient, "attachmentStagePastedBytes").mockResolvedValue({
+      paste_id: "paste-1",
+      file_name: "pasted-image.png",
+      mime_type: "image/png",
+      size_bytes: 4,
+      kind: "image",
+      is_executable: false,
+      width: 10,
+      height: 10,
+    });
+    const discardSpy = vi.spyOn(tauriClient, "attachmentDiscardStagedPaste").mockResolvedValue(undefined);
+    const dragSpy = vi.spyOn(tauriClient, "onFileDragDrop").mockResolvedValue(() => {});
+
+    const { MessageComposer: MountedComposer } = await import("./MessageComposer");
+    const flushEffects = () => {
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup?.();
+          eff.cleanup = fn() || undefined;
+        }
+      }
+    };
+    const render = (onTypingChange: (isTyping: boolean) => void) => {
+      cursor = 0;
+      return MountedComposer({
+        replyingTo: null,
+        onCancelReply: () => {},
+        onSend: async () => {},
+        onTypingChange,
+        conversationId: "c1",
+      });
+    };
+
+    const tree = render(() => {});
+    flushEffects();
+
+    const textarea = findElement(tree, (el) => el.type === "textarea");
+    expect(textarea).not.toBeNull();
+    const fakeFile = {
+      name: "",
+      type: "image/png",
+      size: 4,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    } as unknown as File;
+    const onPaste = textarea!.props.onPaste as (e: unknown) => void;
+    onPaste({
+      preventDefault: () => {},
+      clipboardData: {
+        getData: () => "",
+        items: [{ kind: "file", type: "image/png", getAsFile: () => fakeFile }],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(stageSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    // Re-render with a new onTypingChange callback identity.
+    render(() => {});
+    flushEffects();
+
+    expect(discardSpy).not.toHaveBeenCalled();
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    // Real unmount still discards staged paste and revokes preview URL.
+    effects.forEach((e) => e?.cleanup?.());
+    expect(discardSpy).toHaveBeenCalledWith("paste-1");
+    expect(revokeSpy).toHaveBeenCalledWith("blob:paste-1");
+
+    stageSpy.mockRestore();
+    discardSpy.mockRestore();
+    dragSpy.mockRestore();
+  } finally {
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+    (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+    (globalThis as Record<string, unknown>).cancelAnimationFrame = prevCancelRaf;
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).document = prevDocument;
+    vi.doUnmock("react");
+    vi.resetModules();
+  }
+});

@@ -632,4 +632,410 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       vi.resetModules();
     }
   });
+
+  async function mountAppHarness(options: {
+    invokeImpl: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
+  }) {
+    const states: unknown[] = [];
+    const refs: Array<{ current: unknown }> = [];
+    const memos: Array<{ deps?: unknown[]; value: unknown }> = [];
+    const effects: Array<{ deps?: unknown[]; fn?: () => void | (() => void); cleanup?: () => void }> = [];
+    const eventListeners = new Map<string, Array<(event: { payload: unknown }) => void>>();
+    let cursor = 0;
+    let updaterDepth = 0;
+    const nestedStateUpdates: string[] = [];
+    const prefsUpdatesInUpdater: unknown[] = [];
+    const sameDeps = (a?: unknown[], b?: unknown[]) =>
+      Boolean(a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i])));
+
+    vi.resetModules();
+    vi.doMock("react", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("react")>();
+      return {
+        ...actual,
+        memo: <T,>(fn: T) => fn,
+        useState: <T,>(init: T | (() => T)) => {
+          const idx = cursor++;
+          if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
+          return [
+            states[idx] as T,
+            (next: T | ((prev: T) => T)) => {
+              if (updaterDepth > 0) nestedStateUpdates.push(`state:${idx}`);
+              if (typeof next === "function") {
+                updaterDepth += 1;
+                try {
+                  states[idx] = (next as (p: T) => T)(states[idx] as T);
+                } finally {
+                  updaterDepth -= 1;
+                }
+              } else {
+                states[idx] = next;
+              }
+            },
+          ] as const;
+        },
+        useRef: <T,>(init: T) => {
+          const idx = cursor++;
+          if (!(idx in refs)) refs[idx] = { current: init };
+          return refs[idx] as { current: T };
+        },
+        useMemo: <T,>(fn: () => T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn() };
+          return memos[idx].value as T;
+        },
+        useCallback: <T,>(fn: T, deps?: unknown[]) => {
+          const idx = cursor++;
+          if (!memos[idx] || !sameDeps(memos[idx].deps, deps)) memos[idx] = { deps, value: fn };
+          return memos[idx].value as T;
+        },
+        useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+          const idx = cursor++;
+          const prev = effects[idx];
+          if (!prev || !sameDeps(prev.deps, deps)) effects[idx] = { ...prev, deps, fn };
+        },
+      };
+    });
+    vi.doMock("react-dom", () => ({
+      createPortal: (element: unknown) => element,
+      default: { createPortal: (element: unknown) => element },
+    }));
+    vi.doMock("@tauri-apps/api/core", () => ({
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "preferences_update" && updaterDepth > 0) {
+          prefsUpdatesInUpdater.push(args);
+        }
+        return options.invokeImpl(cmd, args);
+      },
+    }));
+    vi.doMock("@tauri-apps/api/event", () => ({
+      listen: async (event: string, cb: (event: { payload: unknown }) => void) => {
+        eventListeners.set(event, [...(eventListeners.get(event) ?? []), cb]);
+        return () => {
+          eventListeners.set(
+            event,
+            (eventListeners.get(event) ?? []).filter((fn) => fn !== cb)
+          );
+        };
+      },
+    }));
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const prevLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const storage = new Map<string, string>();
+    storage.set("zahoo:inspector-open", "true");
+    storage.set("bloop:vault-inspector-open", "true");
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storage.delete(k);
+      },
+    };
+    (globalThis as Record<string, unknown>).window = {
+      innerWidth: 1280,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: (globalThis as Record<string, unknown>).localStorage,
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      title: "",
+      body: { id: "fake-body" },
+      hasFocus: () => true,
+      documentElement: { setAttribute: () => {}, classList: { toggle: () => {} }, style: { fontSize: "" } },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const { default: MountedApp } = await import("../App");
+    const render = () => {
+      cursor = 0;
+      return MountedApp();
+    };
+    const flushEffects = () => {
+      for (const eff of effects) {
+        if (eff?.fn) {
+          const fn = eff.fn;
+          eff.fn = undefined;
+          eff.cleanup?.();
+          eff.cleanup = fn() || undefined;
+        }
+      }
+    };
+    const findPropElement = (
+      node: unknown,
+      pred: (props: Record<string, unknown>) => boolean
+    ): { type: unknown; props: Record<string, unknown> } | null => {
+      if (!node || typeof node !== "object") return null;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findPropElement(child, pred);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if (!el.props) return null;
+      if (pred(el.props)) return el as { type: unknown; props: Record<string, unknown> };
+      for (const value of Object.values(el.props)) {
+        if (value && typeof value === "object") {
+          const hit = findPropElement(value, pred);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const cleanup = () => {
+      effects.forEach((e) => e?.cleanup?.());
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+      (globalThis as Record<string, unknown>).localStorage = prevLocalStorage;
+      vi.doUnmock("react");
+      vi.doUnmock("react-dom");
+      vi.doUnmock("@tauri-apps/api/core");
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.resetModules();
+    };
+
+    return {
+      states,
+      eventListeners,
+      nestedStateUpdates,
+      prefsUpdatesInUpdater,
+      render,
+      flushEffects,
+      findPropElement,
+      cleanup,
+    };
+  }
+
+  const baseUnlockedRestore = {
+    status: "unlocked",
+    profile: {
+      id: "u1",
+      username: "alice",
+      display_name: "Alice",
+      avatar_url: null,
+      identity_fingerprint: "fp",
+    },
+    locked_username: null,
+    locked_display_name: null,
+    muted_conversation_ids: ["c1"],
+    conversation_alert_modes: { c1: "muted" },
+    my_availability: "available",
+    my_status_note: null,
+    my_status_expires_at: null,
+    archived_conversation_ids: [],
+    timed_mutes: {
+      c1: {
+        muted_until: "2026-12-30T00:00:00.000Z",
+        previous_mode: "mentions",
+      },
+    },
+    bookmarked_message_ids: [],
+    contact_nicknames: {},
+    quick_send_emojis: {},
+    quick_reaction_emojis: ["👍"],
+  };
+
+  const basePrefs = {
+    notification_privacy: "full_preview",
+    close_to_tray: false,
+    lock_on_windows_lock: true,
+    idle_lock_minutes: 0,
+    notification_sound_enabled: false,
+    launch_at_startup: false,
+    send_read_receipts: true,
+    show_typing_indicators: true,
+    generate_link_previews: true,
+    share_last_active: true,
+    taskbar_badge_style: "count",
+  };
+
+  const sampleConv = {
+    id: "c1",
+    kind: "direct",
+    title: "Bob",
+    avatar_url: null,
+    current_epoch: 1,
+    disappearing_ttl_seconds: null,
+    unread_count: 0,
+    unread_attention_message_ids: [],
+    latest_message_at: "2026-12-22T10:00:00.000Z",
+    latest_preview: "Hello",
+    latest_sender_name: "Bob",
+    members: [],
+  };
+
+  it("drops late refreshContactsAndConversations response after session lock", async () => {
+    let resolveContacts!: (v: unknown) => void;
+    let resolveRequests!: (v: unknown) => void;
+    let resolveConvs!: (v: unknown) => void;
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "contact_list") return new Promise((r) => { resolveContacts = r; });
+        if (cmd === "contact_list_requests") return new Promise((r) => { resolveRequests = r; });
+        if (cmd === "conversation_list") return new Promise((r) => { resolveConvs = r; });
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+      harness.flushEffects();
+
+      expect(resolveContacts).toBeTypeOf("function");
+      expect(resolveConvs).toBeTypeOf("function");
+
+      const lockListeners = harness.eventListeners.get("session:locked") ?? [];
+      expect(lockListeners.length).toBeGreaterThan(0);
+      lockListeners.forEach((cb) =>
+        cb({
+          payload: {
+            ...baseUnlockedRestore,
+            status: "locked",
+            profile: null,
+            locked_username: "alice",
+            locked_display_name: "Alice",
+          },
+        })
+      );
+      harness.render();
+      harness.flushEffects();
+
+      resolveContacts([{ user_id: "u2", username: "bob", display_name: "Secret Contact", avatar_url: null }]);
+      resolveRequests({ incoming: [], outgoing: [], blocked: [] });
+      resolveConvs([{ ...sampleConv, latest_preview: "Secret Preview" }]);
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+
+      const serialized = JSON.stringify(harness.states);
+      expect(serialized).not.toContain("Secret Contact");
+      expect(serialized).not.toContain("Secret Preview");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("VaultInspector timed-mute clear invokes preferencesUpdate clearing timedMutes", async () => {
+    const prefsCalls: Array<Record<string, unknown> | undefined> = [];
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd, args) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "preferences_update") {
+          prefsCalls.push(args);
+          return basePrefs;
+        }
+        if (cmd === "contact_list") return [];
+        if (cmd === "contact_list_requests") return { incoming: [], outgoing: [], blocked: [] };
+        if (cmd === "conversation_list") return [sampleConv];
+        if (cmd === "message_load_initial") return { messages: [], pinned_messages: [] };
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      let tree = harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      tree = harness.render();
+
+      const sidebar = harness.findPropElement(tree, (p) => typeof p.onSelectConversation === "function");
+      expect(sidebar).not.toBeNull();
+      (sidebar!.props.onSelectConversation as (cid: string) => void)("c1");
+      tree = harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      tree = harness.render();
+
+      const inspector = harness.findPropElement(
+        tree,
+        (p) => typeof p.onSetTimedMute === "function" && typeof p.onChangeAlertMode === "function"
+      );
+      expect(inspector).not.toBeNull();
+      (inspector!.props.onSetTimedMute as (hours: number | null) => void)(null);
+
+      expect(prefsCalls).toHaveLength(1);
+      expect(prefsCalls[0]).toMatchObject({
+        timedMutes: {},
+        conversationAlertModes: { c1: "mentions" },
+        mutedConversationIds: [],
+      });
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("handleSetConversationAlertMode invokes preferencesUpdate once without nested setState", async () => {
+    const prefsCalls: Array<Record<string, unknown> | undefined> = [];
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd, args) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "preferences_update") {
+          prefsCalls.push(args);
+          return basePrefs;
+        }
+        if (cmd === "contact_list") return [];
+        if (cmd === "contact_list_requests") return { incoming: [], outgoing: [], blocked: [] };
+        if (cmd === "conversation_list") return [sampleConv];
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      let tree = harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      tree = harness.render();
+
+      const sidebar = harness.findPropElement(tree, (p) => typeof p.onSetConversationAlertMode === "function");
+      expect(sidebar).not.toBeNull();
+      (sidebar!.props.onSetConversationAlertMode as (cid: string, mode: string) => void)("c1", "mentions");
+
+      expect(prefsCalls).toHaveLength(1);
+      expect(prefsCalls[0]).toMatchObject({
+        conversationAlertModes: { c1: "mentions" },
+      });
+      expect(harness.nestedStateUpdates).toEqual([]);
+      expect(harness.prefsUpdatesInUpdater).toEqual([]);
+    } finally {
+      harness.cleanup();
+    }
+  });
 });

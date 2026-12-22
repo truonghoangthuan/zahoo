@@ -431,20 +431,24 @@ export function useConversationMessages({
     if (!selectedConversationId || loadingEarlierMessages) return;
     const oldest = messages[0];
     if (!oldest) return;
+    const targetCid = selectedConversationId;
     setLoadingEarlierMessages(true);
     try {
       const older = await tauriClient.messageList(
-        selectedConversationId,
+        targetCid,
         50,
         oldest.created_at,
         oldest.id
       );
+      if (selectedConvRef.current !== targetCid) return;
       setMessages((prev) => mergeOlderMessages(prev, older));
       setHasMoreHistory(hasMoreOlderMessages(older.length, 50));
     } catch {
       // Leave hasMoreHistory as-is for retry.
     } finally {
-      setLoadingEarlierMessages(false);
+      if (selectedConvRef.current === targetCid) {
+        setLoadingEarlierMessages(false);
+      }
     }
   }, [selectedConversationId, messages, loadingEarlierMessages]);
 
@@ -633,13 +637,17 @@ export function useConversationMessages({
   );
 
   const handleEditMessage = useCallback(async (mid: string, text: string) => {
+    const targetCid = selectedConvRef.current;
     const updated = await tauriClient.messageEdit(mid, text);
+    if (selectedConvRef.current !== targetCid) return;
     setMessages((prev) => upsertMessageWithReplySync(prev, updated));
     setPinnedMessages((prev) => syncPinnedMessage(prev, updated));
   }, []);
 
   const handleRemoveMessage = useCallback(async (mid: string) => {
+    const targetCid = selectedConvRef.current;
     const wiped = await tauriClient.messageRemove(mid);
+    if (selectedConvRef.current !== targetCid) return;
     setMessages((prev) => upsertMessageWithReplySync(prev, wiped));
     setPinnedMessages((prev) => syncPinnedMessage(prev, wiped));
   }, []);
@@ -647,7 +655,9 @@ export function useConversationMessages({
   const handleRemoveMessagesBatch = useCallback(
     async (messageIds: string[]): Promise<string[]> => {
       if (!selectedConversationId || messageIds.length === 0) return [];
-      const res = await tauriClient.messageRemoveBatch(selectedConversationId, messageIds);
+      const targetCid = selectedConversationId;
+      const res = await tauriClient.messageRemoveBatch(targetCid, messageIds);
+      if (selectedConvRef.current !== targetCid) return res.removed_ids;
       if (res.updated_messages.length > 0) {
         setMessages((prev) => {
           let next = prev;
@@ -672,8 +682,10 @@ export function useConversationMessages({
   const handleTogglePinMessage = useCallback(
     async (msg: MessageDto) => {
       if (!selectedConversationId) return;
+      const targetCid = selectedConversationId;
       if (msg.is_pinned) {
-        await tauriClient.messageUnpin(selectedConversationId, msg.id);
+        await tauriClient.messageUnpin(targetCid, msg.id);
+        if (selectedConvRef.current !== targetCid) return;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === msg.id
@@ -687,10 +699,12 @@ export function useConversationMessages({
           )
         );
       } else {
-        const pinned = await tauriClient.messagePin(selectedConversationId, msg.id);
+        const pinned = await tauriClient.messagePin(targetCid, msg.id);
+        if (selectedConvRef.current !== targetCid) return;
         setMessages((prev) => prev.map((m) => (m.id === msg.id ? pinned.message : m)));
       }
-      const updatedPins = await tauriClient.messageListPinned(selectedConversationId);
+      const updatedPins = await tauriClient.messageListPinned(targetCid);
+      if (selectedConvRef.current !== targetCid) return;
       setPinnedMessages(updatedPins);
     },
     [selectedConversationId]
@@ -699,8 +713,11 @@ export function useConversationMessages({
   const handleUnpinMessage = useCallback(
     async (mid: string) => {
       if (!selectedConversationId) return;
-      await tauriClient.messageUnpin(selectedConversationId, mid);
-      const updatedPins = await tauriClient.messageListPinned(selectedConversationId);
+      const targetCid = selectedConversationId;
+      await tauriClient.messageUnpin(targetCid, mid);
+      if (selectedConvRef.current !== targetCid) return;
+      const updatedPins = await tauriClient.messageListPinned(targetCid);
+      if (selectedConvRef.current !== targetCid) return;
       setPinnedMessages(updatedPins);
       setMessages((prev) =>
         prev.map((m) =>

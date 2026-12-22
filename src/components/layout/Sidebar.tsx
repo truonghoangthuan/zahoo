@@ -111,7 +111,6 @@ interface SidebarProps {
     originalDisplayName: string;
     username: string;
   }) => void;
-  onCollapseSidebar?: () => void;
   onPrewarmConversation?: (conversationId: string) => void;
   phoneDropPreview?: string;
   phoneDropTimestamp?: string | null;

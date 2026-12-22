@@ -277,11 +277,7 @@ export function validateAttachmentPath(
   return { ok: true, fileName, previewKind };
 }
 
-export function formatAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+export { formatFileSize as formatAttachmentSize } from "./formatting";
 
 export function getAttachmentExtensionBadge(fileName: string): string {
   const dotIdx = fileName.lastIndexOf(".");

@@ -254,7 +254,11 @@ export function useRealtimeEvents({
         if (conversation_id === selectedConversationIdRef.current) {
           tauriClient
             .messageListPinned(conversation_id)
-            .then(setPinnedMessages)
+            .then((pins) => {
+              if (selectedConversationIdRef.current === conversation_id) {
+                setPinnedMessages(pins);
+              }
+            })
             .catch(() => {});
         }
       }),

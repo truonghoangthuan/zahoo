@@ -522,7 +522,6 @@ it("unmounts aside and resize separator when AppShell sidebarCollapsed is true a
       onStartDirectChat={async () => {}}
       onSelectConversation={() => {}}
       onOpenCreateGroup={() => {}}
-      onCollapseSidebar={() => {}}
     />
   );
   expect(sidebarWithCollapse).toContain(">Vault<");

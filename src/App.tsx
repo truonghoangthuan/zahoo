@@ -297,6 +297,12 @@ export function App() {
   const archivedConversationIdsRef = useRef<string[]>(archivedConversationIds);
   const timedMutesRef = useRef<Record<string, TimedMuteDto>>(timedMutes);
   const userRef = useRef<UserProfileDto | null>(user);
+  const sessionEpochRef = useRef(0);
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null);
+  if (prevUserIdRef.current !== (user?.id ?? null)) {
+    prevUserIdRef.current = user?.id ?? null;
+    sessionEpochRef.current += 1;
+  }
   const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
   const manuallyUnreadConversationIdsRef = useRef<string[]>(manuallyUnreadConversationIds);
   const pendingOpenConversationIdRef = useRef<string | null>(null);
@@ -404,19 +410,19 @@ export function App() {
   const handleSetConversationAlertMode = useCallback(
     (conversationId: string, mode: ConversationAlertMode) => {
       if (!user) return;
-      setConversationAlertModes((prev) => {
-        const nextModes = { ...prev, [conversationId]: mode };
-        const nextMuted = Object.entries(nextModes)
-          .filter(([, m]) => m === "muted")
-          .map(([id]) => id);
-        setMutedConversationIds(nextMuted);
-        saveMutedConversationIds(user.id, nextMuted);
-        saveConversationAlertModes(user.id, nextModes);
-        void tauriClient
-          .preferencesUpdate({ conversationAlertModes: nextModes })
-          .catch(() => {});
-        return nextModes;
-      });
+      const nextModes = { ...conversationAlertModesRef.current, [conversationId]: mode };
+      const nextMuted = Object.entries(nextModes)
+        .filter(([, m]) => m === "muted")
+        .map(([id]) => id);
+      conversationAlertModesRef.current = nextModes;
+      mutedConversationIdsRef.current = nextMuted;
+      setConversationAlertModes(nextModes);
+      setMutedConversationIds(nextMuted);
+      saveMutedConversationIds(user.id, nextMuted);
+      saveConversationAlertModes(user.id, nextModes);
+      void tauriClient
+        .preferencesUpdate({ conversationAlertModes: nextModes })
+        .catch(() => {});
     },
     [user]
   );
@@ -424,23 +430,21 @@ export function App() {
   const handleToggleMutedConversation = useCallback(
     (conversationId: string) => {
       if (!user) return;
-      setMutedConversationIds((prev) => {
-        const next = toggleMutedConversationId(prev, conversationId);
-        const nowMuted = next.includes(conversationId);
-        saveMutedConversationIds(user.id, next);
-        setConversationAlertModes((modes) => {
-          const nextModes: Record<string, ConversationAlertMode> = {
-            ...modes,
-            [conversationId]: nowMuted ? "muted" : "all",
-          };
-          saveConversationAlertModes(user.id, nextModes);
-          void tauriClient
-            .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
-            .catch(() => {});
-          return nextModes;
-        });
-        return next;
-      });
+      const next = toggleMutedConversationId(mutedConversationIdsRef.current, conversationId);
+      const nowMuted = next.includes(conversationId);
+      const nextModes: Record<string, ConversationAlertMode> = {
+        ...conversationAlertModesRef.current,
+        [conversationId]: nowMuted ? "muted" : "all",
+      };
+      mutedConversationIdsRef.current = next;
+      conversationAlertModesRef.current = nextModes;
+      setMutedConversationIds(next);
+      setConversationAlertModes(nextModes);
+      saveMutedConversationIds(user.id, next);
+      saveConversationAlertModes(user.id, nextModes);
+      void tauriClient
+        .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
+        .catch(() => {});
     },
     [user]
   );
@@ -752,11 +756,13 @@ export function App() {
   }, []);
 
   const refreshContactsAndConversations = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     const [cList, reqOverview, convList] = await Promise.all([
       tauriClient.contactList(),
       tauriClient.contactListRequests(),
       tauriClient.conversationList(),
     ]);
+    if (sessionEpochRef.current !== epoch) return;
     setContacts(cList);
     setContactRequests(reqOverview);
     setConversations(convList);
@@ -971,7 +977,10 @@ export function App() {
     onClearConversationUnread: handleClearConversationUnread,
     onRestoreDraft: flushDraft,
   });
-  resetOnLogoutRef.current = resetOnLogout;
+  resetOnLogoutRef.current = () => {
+    sessionEpochRef.current += 1;
+    resetOnLogout();
+  };
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -1400,10 +1409,13 @@ export function App() {
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
 
   const refreshPhoneDropItems = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     try {
       const items = await tauriClient.phoneDropListItems();
+      if (sessionEpochRef.current !== epoch) return;
       setPhoneDropItems(filterActivePhoneDropItems(items));
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       if (extractErrorCode(err) === "NOT_PAIRED") {
         setPhoneDropStatus({
           paired: false,
@@ -1964,36 +1976,9 @@ export function App() {
                 handleSetConversationAlertMode(activeConversation.id, mode)
               }
               timedMute={timedMutes[activeConversation.id]}
-              onSetTimedMute={(durationHours) => {
-                if (!user || durationHours === null) return;
-                const curMode =
-                  conversationAlertModes[activeConversation.id] ??
-                  (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all");
-                const entry: TimedMuteDto = {
-                  muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
-                  previous_mode: curMode === "muted" ? "all" : curMode,
-                };
-                const nextTimed = { ...timedMutes, [activeConversation.id]: entry };
-                const nextModes = {
-                  ...conversationAlertModes,
-                  [activeConversation.id]: "muted" as const,
-                };
-                const nextMuted = Array.from(
-                  new Set([...mutedConversationIds, activeConversation.id])
-                );
-                setTimedMutes(nextTimed);
-                setConversationAlertModes(nextModes);
-                setMutedConversationIds(nextMuted);
-                saveConversationAlertModes(user.id, nextModes);
-                saveMutedConversationIds(user.id, nextMuted);
-                void tauriClient
-                  .preferencesUpdate({
-                    timedMutes: nextTimed,
-                    conversationAlertModes: nextModes,
-                    mutedConversationIds: nextMuted,
-                  })
-                  .catch(() => {});
-              }}
+              onSetTimedMute={(durationHours) =>
+                handleSetTimedMute(activeConversation.id, durationHours)
+              }
               />
             </Suspense>
           ) : undefined

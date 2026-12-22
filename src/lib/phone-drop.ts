@@ -1,3 +1,4 @@
+import { encodeBytesToBase64 } from "./composer";
 import type { PhoneDropItemDto } from "./types";
 
 const LAST_READ_KEY_PREFIX = "zahoo_phone_drop_last_read_at:";
@@ -86,15 +87,6 @@ export function buildPhoneDropSidebarPreview(
   return "No drops in the last 24h";
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 async function downscaleToJpeg(file: File): Promise<Blob> {
   const url = URL.createObjectURL(file);
   try {
@@ -150,6 +142,6 @@ export async function preparePhoneDropImageForUpload(file: File): Promise<{
   return {
     fileName,
     mimeType,
-    bytesBase64: uint8ToBase64(buf),
+    bytesBase64: encodeBytesToBase64(buf),
   };
 }

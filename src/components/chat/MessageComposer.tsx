@@ -186,6 +186,8 @@ export function MessageComposer({
   const lastFlushedTextRef = useRef(initialText);
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
+  const onTypingChangeRef = useRef(onTypingChange);
+  onTypingChangeRef.current = onTypingChange;
   const mountedRef = useRef(true);
 
   const flushDraftNow = useCallback((val: string) => {
@@ -197,6 +199,8 @@ export function MessageComposer({
     lastFlushedTextRef.current = val;
     onDraftChangeRef.current?.(val);
   }, []);
+  const flushDraftNowRef = useRef(flushDraftNow);
+  flushDraftNowRef.current = flushDraftNow;
 
   const scheduleDraftSync = useCallback(
     (val: string) => {
@@ -259,9 +263,9 @@ export function MessageComposer({
       resizeCancelRef.current = null;
       if (isTypingSentRef.current) {
         isTypingSentRef.current = false;
-        onTypingChange(false);
+        onTypingChangeRef.current(false);
       }
-      flushDraftNow(latestTextRef.current);
+      flushDraftNowRef.current(latestTextRef.current);
       for (const item of stagedAttachmentsRef.current) {
         if (item.previewUrl?.startsWith("blob:") && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
           URL.revokeObjectURL(item.previewUrl);
@@ -271,7 +275,7 @@ export function MessageComposer({
         }
       }
     };
-  }, [flushDraftNow, onTypingChange]);
+  }, []);
 
   useEffect(() => {
     if (!replyingTo?.id) return;
