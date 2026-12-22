@@ -312,6 +312,15 @@ pub fn is_recent_self_echo(
     false
 }
 
+pub fn should_unarchive_and_notify_message_event(
+    is_insert: bool,
+    sender_id: Uuid,
+    current_user: Uuid,
+    is_removed: bool,
+) -> bool {
+    is_insert && sender_id != current_user && !is_removed
+}
+
 pub fn apply_live_message_to_summary_cache_with_digest(
     state: &AppState,
     cid: Uuid,
@@ -320,6 +329,7 @@ pub fn apply_live_message_to_summary_cache_with_digest(
     is_group: bool,
     dto: &crate::commands::dto::MessageDto,
     payload_digest: Option<[u8; 32]>,
+    is_insert: bool,
 ) {
     let Ok(mid) = Uuid::parse_str(&dto.id) else {
         return;
@@ -331,44 +341,53 @@ pub fn apply_live_message_to_summary_cache_with_digest(
         return;
     }
     let sid = Uuid::parse_str(&dto.sender_id).unwrap_or_default();
-    let preview_str = if dto.is_removed {
-        "Message removed".to_string()
-    } else if dto.status != crate::crypto::aead::DecryptionStatus::Verified {
-        "Verification failed — content blocked".to_string()
-    } else {
-        dto.text
-            .as_deref()
-            .map(super::spoiler::mask_spoilers)
-            .or_else(|| {
-                dto.system_notice
-                    .as_ref()
-                    .map(messages::system_notice_dto_preview)
-            })
-            .or_else(|| dto.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
-            .or_else(|| {
-                dto.attachment.as_ref().map(|a| {
-                    if a.is_spoiler {
-                        messages::spoiler_media_label(&a.mime_type).to_string()
-                    } else {
-                        format!("[{}]", a.file_name)
-                    }
-                })
-            })
-            .unwrap_or_default()
+    let should_update_preview = match state.conversation_summary_cache.get_preview(cid) {
+        None => true,
+        Some(existing) => {
+            is_insert || existing.message_id == mid || dto.created_at > existing.created_at
+        }
     };
+    if should_update_preview {
+        let preview_str = if dto.is_removed {
+            "Message removed".to_string()
+        } else if dto.status != crate::crypto::aead::DecryptionStatus::Verified {
+            "Verification failed — content blocked".to_string()
+        } else {
+            dto.text
+                .as_deref()
+                .map(super::spoiler::mask_spoilers)
+                .or_else(|| {
+                    dto.system_notice
+                        .as_ref()
+                        .map(messages::system_notice_dto_preview)
+                })
+                .or_else(|| dto.poll.as_ref().map(|p| format!("Poll: {}", p.question)))
+                .or_else(|| {
+                    dto.attachment.as_ref().map(|a| {
+                        if a.is_spoiler {
+                            messages::spoiler_media_label(&a.mime_type).to_string()
+                        } else {
+                            format!("[{}]", a.file_name)
+                        }
+                    })
+                })
+                .unwrap_or_default()
+        };
 
-    state.conversation_summary_cache.insert_preview(
-        cid,
-        crate::state::CachedPreview {
-            message_id: mid,
-            edited_at: dto.edited_at,
-            is_removed: dto.is_removed,
-            preview_text: zeroize::Zeroizing::new(preview_str),
-            sender_id: sid,
-            expires_at: dto.expires_at,
-            payload_digest,
-        },
-    );
+        state.conversation_summary_cache.insert_preview(
+            cid,
+            crate::state::CachedPreview {
+                message_id: mid,
+                created_at: dto.created_at,
+                edited_at: dto.edited_at,
+                is_removed: dto.is_removed,
+                preview_text: zeroize::Zeroizing::new(preview_str),
+                sender_id: sid,
+                expires_at: dto.expires_at,
+                payload_digest,
+            },
+        );
+    }
 
     if dto.is_removed || dto.status != crate::crypto::aead::DecryptionStatus::Verified {
         state
@@ -377,7 +396,7 @@ pub fn apply_live_message_to_summary_cache_with_digest(
         return;
     }
 
-    if sid != current_user && dto.system_notice.is_none() {
+    if is_insert && sid != current_user && dto.system_notice.is_none() {
         let mentions =
             super::message_mentions_user_or_all(dto.text.as_deref(), current_username, is_group)
                 || dto
@@ -408,7 +427,458 @@ pub fn apply_live_message_to_summary_cache(
         is_group,
         dto,
         None,
+        true,
     );
+}
+
+async fn handle_realtime_message_change<R: Runtime>(
+    app: AppHandle<R>,
+    val: serde_json::Value,
+    current_user: Uuid,
+) {
+    let change_type = val
+        .pointer("/payload/data/type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let is_insert = change_type == "INSERT";
+    let is_delete = change_type == "DELETE";
+    let conv_id_opt = if is_delete {
+        val.pointer("/payload/data/old_record/conversation_id")
+    } else {
+        val.pointer("/payload/data/record/conversation_id")
+    }
+    .and_then(|v| v.as_str())
+    .and_then(|s| Uuid::parse_str(s).ok());
+    let sender_opt = val
+        .pointer("/payload/data/record/sender_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let msg_id_opt = if is_delete {
+        val.pointer("/payload/data/old_record/id")
+    } else {
+        val.pointer("/payload/data/record/id")
+    }
+    .and_then(|v| v.as_str())
+    .and_then(|s| Uuid::parse_str(s).ok());
+
+    let st = app.state::<AppState>();
+    if is_delete {
+        if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
+            st.media_cache.remove(cid, mid);
+            st.media_descriptor_cache.remove(cid, mid);
+            st.search_index.remove_message(cid, mid);
+            st.conversation_summary_cache.remove_unread_attention_id(cid, mid);
+            if st
+                .conversation_summary_cache
+                .get_preview(cid)
+                .is_some_and(|p| p.message_id == mid)
+            {
+                st.conversation_summary_cache.remove_conversation(cid);
+            }
+            prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
+            emit_messages_expired(&app, &[(cid, vec![mid])]);
+            let _ = app.emit(
+                "realtime:message_deleted",
+                serde_json::json!({
+                    "message_id": mid.to_string(),
+                    "conversation_id": cid.to_string()
+                }),
+            );
+            let _ = app.emit(
+                "realtime:pins_changed",
+                serde_json::json!({ "conversation_id": cid.to_string() }),
+            );
+            if let Ok(conv) = conversations::load_conversation_dto(&st, cid).await {
+                let _ = app.emit("realtime:conversation_updated", &conv);
+            }
+        } else if let Some(mid) = msg_id_opt {
+            st.media_cache.remove_by_message_id(mid);
+            st.media_descriptor_cache.remove_by_message_id(mid);
+            st.search_index.remove_by_message_id(mid);
+            st.conversation_summary_cache.remove_by_message_id(mid);
+            let _ = st
+                .mutate_session_if_dirty(current_user, move |cur| {
+                    let before = cur.saved_bookmarks.len();
+                    cur.saved_bookmarks.retain(|b| b.message_id != mid);
+                    cur.saved_bookmarks.len() != before
+                })
+                .await;
+            let _ = app.emit(
+                "realtime:message_deleted",
+                serde_json::json!({
+                    "message_id": mid.to_string(),
+                    "conversation_id": serde_json::Value::Null
+                }),
+            );
+        }
+        schedule_taskbar_badge_refresh(app.clone());
+        return;
+    }
+
+    if is_recent_self_echo(&st, current_user, sender_opt, msg_id_opt) {
+        return;
+    }
+
+    if let Ok(sess) = st.active_session() {
+        if sess.is_locked {
+            if is_insert {
+                if let (Some(cid), Some(sid)) = (conv_id_opt, sender_opt) {
+                    let is_focused = app
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_focused().ok())
+                        .unwrap_or(false);
+                    let mode = sess
+                        .conversation_alert_modes
+                        .get(&cid)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            if sess.muted_conversation_ids.contains(&cid) {
+                                ConversationAlertMode::Muted
+                            } else {
+                                ConversationAlertMode::All
+                            }
+                        });
+                    if should_notify_for_message(
+                        mode,
+                        true,
+                        is_focused,
+                        sid,
+                        current_user,
+                        false,
+                        sess.my_availability == AvailabilityStatus::Dnd,
+                    ) {
+                        dispatch_message_notification(
+                            &app,
+                            cid,
+                            "",
+                            "",
+                            NotificationPrivacyMode::Sealed,
+                            true,
+                            &st.toast_conversations,
+                        );
+                        let sound_on = st
+                            .preferences
+                            .lock()
+                            .expect("preferences mutex")
+                            .notification_sound_enabled;
+                        if sound_on && !play_notification_sound_native() {
+                            let _ = app.emit(
+                                "notification:play_sound",
+                                serde_json::json!({ "conversation_id": cid.to_string() }),
+                            );
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+    schedule_taskbar_badge_refresh(app.clone());
+
+    let (Some(cid), Some(mid), Some(sid)) = (conv_id_opt, msg_id_opt, sender_opt) else {
+        return;
+    };
+    let Ok((dto, payload_digest)) =
+        messages::fetch_and_decrypt_single_message_with_digest(&st, cid, mid, is_insert).await
+    else {
+        return;
+    };
+    if dto.is_removed || dto.status != crate::crypto::aead::DecryptionStatus::Verified {
+        prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
+    }
+    let (mode, is_locked, my_username, is_dnd) = st
+        .active_session()
+        .map(|s| {
+            let m = super::resolve_effective_alert_mode(&s, cid, chrono::Utc::now());
+            (
+                m,
+                s.is_locked,
+                s.username.clone(),
+                s.my_availability == AvailabilityStatus::Dnd,
+            )
+        })
+        .unwrap_or((ConversationAlertMode::All, false, String::new(), false));
+    let meta_is_group = st
+        .conversation_summary_cache
+        .get_meta(cid)
+        .map(|m| m.is_group);
+    let is_group = if let Some(ig) = meta_is_group {
+        ig
+    } else if mode == ConversationAlertMode::MentionsOnly && !is_locked {
+        if let Ok(sess) = st.active_session() {
+            st.supabase
+                .get_conversation_by_id(&sess.supabase_access_token, cid)
+                .await
+                .map(|c| c.is_group)
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    apply_live_message_to_summary_cache_with_digest(
+        &st,
+        cid,
+        current_user,
+        &my_username,
+        is_group,
+        &dto,
+        payload_digest,
+        is_insert,
+    );
+    let _ = app.emit("realtime:message_upsert", &dto);
+    if !should_unarchive_and_notify_message_event(is_insert, sid, current_user, dto.is_removed) {
+        return;
+    }
+    if let Ok(s) = st.active_session() {
+        let eff_mode = super::resolve_effective_alert_mode(&s, cid, chrono::Utc::now());
+        if eff_mode != ConversationAlertMode::Muted && s.archived_conversation_ids.contains(&cid) {
+            if let Ok(Some(updated)) = st
+                .mutate_session_for_user(current_user, move |cur| {
+                    cur.archived_conversation_ids.retain(|id| *id != cid);
+                })
+                .await
+            {
+                {
+                    let _fg = st.preferences_file_lock.lock().expect("preferences file lock");
+                    let mut prefs = st.preferences.lock().expect("preferences mutex");
+                    prefs
+                        .archived_conversations_by_user
+                        .insert(current_user, updated.archived_conversation_ids.clone());
+                    let _ = crate::platform::preferences::save_preferences_to_path(
+                        &st.preferences_path,
+                        &prefs,
+                    );
+                }
+                super::emit_conversation_organization_updated(&app, &updated);
+            }
+        }
+    }
+    let is_focused = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false);
+    if is_focused {
+        return;
+    }
+    let is_mention_or_reply =
+        super::message_mentions_user_or_all(dto.text.as_deref(), &my_username, is_group)
+            || dto
+                .reply_to
+                .as_ref()
+                .is_some_and(|r| r.sender_id == current_user.to_string());
+    if !should_notify_for_message(
+        mode,
+        is_locked,
+        is_focused,
+        sid,
+        current_user,
+        is_mention_or_reply,
+        is_dnd,
+    ) {
+        return;
+    }
+    let (privacy, sound_on) = {
+        let p = st.preferences.lock().expect("preferences mutex");
+        (p.notification_privacy, p.notification_sound_enabled)
+    };
+    let masked_preview = dto.text.as_deref().map(super::spoiler::mask_spoilers);
+    let attachment_fallback = dto
+        .attachment
+        .as_ref()
+        .filter(|a| a.is_spoiler)
+        .map(|a| messages::spoiler_media_label(&a.mime_type))
+        .unwrap_or("Sent an encrypted attachment");
+    let preview = masked_preview.as_deref().unwrap_or(attachment_fallback);
+    let sender_display = st
+        .session
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|s| s.contact_nicknames.get(&sid).cloned()))
+        .unwrap_or_else(|| dto.sender_display_name.clone());
+    dispatch_message_notification(
+        &app,
+        cid,
+        &sender_display,
+        preview,
+        privacy,
+        is_locked,
+        &st.toast_conversations,
+    );
+    if sound_on && !play_notification_sound_native() {
+        let _ = app.emit(
+            "notification:play_sound",
+            serde_json::json!({ "conversation_id": cid.to_string() }),
+        );
+    }
+}
+
+async fn handle_realtime_read_change<R: Runtime>(app: AppHandle<R>, val: serde_json::Value) {
+    let conv_id_opt = val
+        .pointer("/payload/data/record/conversation_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let msg_id_opt = val
+        .pointer("/payload/data/record/message_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    schedule_taskbar_badge_refresh(app.clone());
+    let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) else {
+        return;
+    };
+    let st = app.state::<AppState>();
+    st.pending_seen_batch
+        .lock()
+        .expect("pending_seen_batch")
+        .insert((cid, mid));
+    if st.seen_batch_scheduled.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+    st.seen_batch_scheduled.store(false, Ordering::SeqCst);
+    let items: Vec<(Uuid, Uuid)> = {
+        let mut guard = st.pending_seen_batch.lock().expect("pending_seen_batch");
+        guard.drain().collect()
+    };
+    let mut by_conv: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (c, m) in items {
+        by_conv.entry(c).or_default().push(m);
+    }
+    for (c, mids) in by_conv {
+        if let Ok(seen_map) = messages::get_seen_receipts_for_messages(&st, c, &mids).await {
+            let receipts: Vec<super::dto::ReadReceiptItemPayload> = mids
+                .into_iter()
+                .map(|m| {
+                    let seen_by = seen_map.get(&m).cloned().unwrap_or_default();
+                    super::dto::ReadReceiptItemPayload {
+                        message_id: m.to_string(),
+                        seen_by,
+                    }
+                })
+                .collect();
+            let _ = app.emit(
+                "realtime:read_receipts_batch",
+                super::dto::ReadReceiptsBatchPayload {
+                    conversation_id: c.to_string(),
+                    receipts,
+                },
+            );
+        }
+    }
+}
+
+async fn handle_realtime_membership_change<R: Runtime>(
+    app: AppHandle<R>,
+    val: serde_json::Value,
+    current_user: Uuid,
+) {
+    let table = val
+        .pointer("/payload/data/table")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let change_type = val
+        .pointer("/payload/data/type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let is_delete = change_type == "DELETE";
+    let conv_id_opt = if is_delete {
+        val.pointer("/payload/data/old_record/conversation_id")
+            .or_else(|| val.pointer("/payload/data/old_record/id"))
+    } else {
+        val.pointer("/payload/data/record/conversation_id")
+            .or_else(|| val.pointer("/payload/data/record/id"))
+    }
+    .and_then(|v| v.as_str())
+    .and_then(|s| Uuid::parse_str(s).ok());
+    let old_user_opt = val
+        .pointer("/payload/data/old_record/user_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let removed_self = is_delete
+        && (table == "conversations"
+            || (table == "conversation_members" && old_user_opt == Some(current_user)));
+    let Some(cid) = conv_id_opt else {
+        return;
+    };
+    let st = app.state::<AppState>();
+    if removed_self {
+        let outbox_changed =
+            conversations::purge_local_conversation_state(&st, current_user, cid)
+                .await
+                .unwrap_or(false);
+        if outbox_changed {
+            super::outbox::emit_current_outbox_updated(&app, &st);
+        }
+        let _ = app.emit(
+            "realtime:conversation_removed",
+            serde_json::json!({ "conversation_id": cid.to_string() }),
+        );
+        super::refresh_taskbar_badge(&app, &st).await;
+    } else {
+        st.conversation_summary_cache.remove_conversation(cid);
+        if let Ok(conv) = conversations::load_conversation_dto(&st, cid).await {
+            let _ = app.emit("realtime:conversation_updated", &conv);
+        }
+    }
+}
+
+async fn handle_realtime_phone_drop_change<R: Runtime>(
+    app: AppHandle<R>,
+    val: serde_json::Value,
+) {
+    let table = val
+        .pointer("/payload/data/table")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let change_type = val
+        .pointer("/payload/data/type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let st = app.state::<AppState>();
+    match (table, change_type) {
+        ("phone_drop_items", "INSERT") => {
+            if let Some(item_id) = val
+                .pointer("/payload/data/record/id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                if !st.is_session_unlocked() {
+                    return;
+                }
+                if let Ok(Some(dto)) =
+                    super::phone_drop::decrypt_phone_drop_item_by_id_core(&st, item_id).await
+                {
+                    let _ = app.emit("phone_drop:item_added", &dto);
+                }
+            }
+        }
+        ("phone_drop_items", "DELETE") => {
+            if let Some(item_id) = val
+                .pointer("/payload/data/old_record/id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                st.media_cache.remove_by_message_id(item_id);
+                let _ = app.emit(
+                    "phone_drop:item_deleted",
+                    serde_json::json!({ "id": item_id.to_string() }),
+                );
+            }
+        }
+        ("phone_drop_channels", "DELETE") => {
+            let deleted_id = val
+                .pointer("/payload/data/old_record/id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok());
+            if let Ok(true) =
+                super::phone_drop::clear_stale_phone_drop_pairing_core(&st, deleted_id).await
+            {
+                let _ = app.emit("phone_drop:unpaired", serde_json::json!({}));
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn connect_realtime_for_session<R: Runtime>(
@@ -489,400 +959,16 @@ pub fn connect_realtime_for_session<R: Runtime>(
                     let app_clone = app_handle.clone();
                     match table {
                         "messages" => {
-                            let change_type = val
-                                .pointer("/payload/data/type")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let is_insert = change_type == "INSERT";
-                            let is_delete = change_type == "DELETE";
-                            let conv_id_opt = if is_delete {
-                                val.pointer("/payload/data/old_record/conversation_id")
-                            } else {
-                                val.pointer("/payload/data/record/conversation_id")
-                            }
-                            .and_then(|v| v.as_str())
-                            .and_then(|s| Uuid::parse_str(s).ok());
-                            let sender_opt = val
-                                .pointer("/payload/data/record/sender_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = if is_delete {
-                                val.pointer("/payload/data/old_record/id")
-                            } else {
-                                val.pointer("/payload/data/record/id")
-                            }
-                            .and_then(|v| v.as_str())
-                            .and_then(|s| Uuid::parse_str(s).ok());
-
-                            if is_delete {
-                                tauri::async_runtime::spawn(async move {
-                                    let st = app_clone.state::<AppState>();
-                                    if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
-                                        st.media_cache.remove(cid, mid);
-                                        st.media_descriptor_cache.remove(cid, mid);
-                                        st.search_index.remove_message(cid, mid);
-                                        st.conversation_summary_cache.remove_unread_attention_id(cid, mid);
-                                        if st
-                                            .conversation_summary_cache
-                                            .get_preview(cid)
-                                            .is_some_and(|p| p.message_id == mid)
-                                        {
-                                            st.conversation_summary_cache.remove_conversation(cid);
-                                        }
-                                        prune_bookmarks_for_messages(&st, current_user, &[(cid, mid)]).await;
-                                        emit_messages_expired(&app_clone, &[(cid, vec![mid])]);
-                                        let _ = app_clone.emit(
-                                            "realtime:message_deleted",
-                                            serde_json::json!({
-                                                "message_id": mid.to_string(),
-                                                "conversation_id": cid.to_string()
-                                            }),
-                                        );
-                                        let _ = app_clone.emit(
-                                            "realtime:pins_changed",
-                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                        );
-                                        if let Ok(conv) = conversations::load_conversation_dto(&st, cid).await {
-                                            let _ = app_clone.emit("realtime:conversation_updated", &conv);
-                                        }
-                                    } else if let Some(mid) = msg_id_opt {
-                                        st.media_cache.remove_by_message_id(mid);
-                                        st.media_descriptor_cache.remove_by_message_id(mid);
-                                        st.search_index.remove_by_message_id(mid);
-                                        st.conversation_summary_cache.remove_by_message_id(mid);
-                                        let _ = st
-                                            .mutate_session_if_dirty(current_user, move |cur| {
-                                                let before = cur.saved_bookmarks.len();
-                                                cur.saved_bookmarks.retain(|b| b.message_id != mid);
-                                                cur.saved_bookmarks.len() != before
-                                            })
-                                            .await;
-                                        let _ = app_clone.emit(
-                                            "realtime:message_deleted",
-                                            serde_json::json!({
-                                                "message_id": mid.to_string(),
-                                                "conversation_id": serde_json::Value::Null
-                                            }),
-                                        );
-                                    }
-                                    schedule_taskbar_badge_refresh(app_clone.clone());
-                                });
-                                return;
-                            }
-
-                            if is_recent_self_echo(
-                                &app_handle.state::<AppState>(),
+                            tauri::async_runtime::spawn(handle_realtime_message_change(
+                                app_clone,
+                                val,
                                 current_user,
-                                sender_opt,
-                                msg_id_opt,
-                            ) {
-                                return;
-                            }
-
-                            tauri::async_runtime::spawn(async move {
-                                let st = app_clone.state::<AppState>();
-                                if let Ok(sess) = st.active_session() {
-                                    if sess.is_locked {
-                                        if is_insert {
-                                            if let (Some(cid), Some(sid)) =
-                                                (conv_id_opt, sender_opt)
-                                            {
-                                                let is_focused = app_clone
-                                                    .get_webview_window("main")
-                                                    .and_then(|w| w.is_focused().ok())
-                                                    .unwrap_or(false);
-                                                let mode = sess
-                                                    .conversation_alert_modes
-                                                    .get(&cid)
-                                                    .copied()
-                                                    .unwrap_or_else(|| {
-                                                        if sess.muted_conversation_ids.contains(&cid) {
-                                                            ConversationAlertMode::Muted
-                                                        } else {
-                                                            ConversationAlertMode::All
-                                                        }
-                                                    });
-                                                if should_notify_for_message(
-                                                    mode,
-                                                    true,
-                                                    is_focused,
-                                                    sid,
-                                                    current_user,
-                                                    false,
-                                                    sess.my_availability == AvailabilityStatus::Dnd,
-                                                ) {
-                                                    dispatch_message_notification(
-                                                        &app_clone,
-                                                        cid,
-                                                        "",
-                                                        "",
-                                                        NotificationPrivacyMode::Sealed,
-                                                        true,
-                                                        &st.toast_conversations,
-                                                    );
-                                                    let sound_on = st
-                                                        .preferences
-                                                        .lock()
-                                                        .expect("preferences mutex")
-                                                        .notification_sound_enabled;
-                                                    if sound_on && !play_notification_sound_native() {
-                                                        let _ = app_clone.emit(
-                                                            "notification:play_sound",
-                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        return;
-                                    }
-                                }
-                                schedule_taskbar_badge_refresh(app_clone.clone());
-
-                                if let (Some(cid), Some(mid), Some(sid)) =
-                                    (conv_id_opt, msg_id_opt, sender_opt)
-                                {
-                                    if let Ok((dto, payload_digest)) =
-                                        messages::fetch_and_decrypt_single_message_with_digest(
-                                            &st, cid, mid, is_insert,
-                                        )
-                                        .await
-                                    {
-                                        if dto.is_removed
-                                            || dto.status != crate::crypto::aead::DecryptionStatus::Verified
-                                        {
-                                            prune_bookmarks_for_messages(
-                                                &st,
-                                                current_user,
-                                                &[(cid, mid)],
-                                            )
-                                            .await;
-                                        }
-                                        let (mode, is_locked, my_username, is_dnd) = st
-                                            .active_session()
-                                            .map(|s| {
-                                                let m = super::resolve_effective_alert_mode(
-                                                    &s,
-                                                    cid,
-                                                    chrono::Utc::now(),
-                                                );
-                                                (
-                                                    m,
-                                                    s.is_locked,
-                                                    s.username.clone(),
-                                                    s.my_availability == AvailabilityStatus::Dnd,
-                                                )
-                                            })
-                                            .unwrap_or((
-                                                ConversationAlertMode::All,
-                                                false,
-                                                String::new(),
-                                                false,
-                                            ));
-                                        let meta_is_group = st
-                                            .conversation_summary_cache
-                                            .get_meta(cid)
-                                            .map(|m| m.is_group);
-                                        let is_group = if let Some(ig) = meta_is_group {
-                                            ig
-                                        } else if mode == ConversationAlertMode::MentionsOnly && !is_locked {
-                                            if let Ok(sess) = st.active_session() {
-                                                st.supabase
-                                                    .get_conversation_by_id(
-                                                        &sess.supabase_access_token,
-                                                        cid,
-                                                    )
-                                                    .await
-                                                    .map(|c| c.is_group)
-                                                    .unwrap_or(false)
-                                            } else {
-                                                false
-                                            }
-                                        } else {
-                                            false
-                                        };
-                                        apply_live_message_to_summary_cache_with_digest(
-                                            &st,
-                                            cid,
-                                            current_user,
-                                            &my_username,
-                                            is_group,
-                                            &dto,
-                                            payload_digest,
-                                        );
-                                        let _ = app_clone.emit("realtime:message_upsert", &dto);
-                                        if sid != current_user && !dto.is_removed {
-                                            if let Ok(s) = st.active_session() {
-                                                let eff_mode = super::resolve_effective_alert_mode(
-                                                    &s,
-                                                    cid,
-                                                    chrono::Utc::now(),
-                                                );
-                                                if eff_mode != ConversationAlertMode::Muted
-                                                    && s.archived_conversation_ids.contains(&cid)
-                                                {
-                                                    if let Ok(Some(updated)) = st
-                                                        .mutate_session_for_user(current_user, move |cur| {
-                                                            cur.archived_conversation_ids.retain(|id| *id != cid);
-                                                        })
-                                                        .await
-                                                    {
-                                                        {
-                                                            let _fg = st.preferences_file_lock.lock().expect("preferences file lock");
-                                                            let mut prefs = st.preferences.lock().expect("preferences mutex");
-                                                            prefs.archived_conversations_by_user.insert(
-                                                                current_user,
-                                                                updated.archived_conversation_ids.clone(),
-                                                            );
-                                                            let _ = crate::platform::preferences::save_preferences_to_path(
-                                                                &st.preferences_path,
-                                                                &prefs,
-                                                            );
-                                                        }
-                                                        super::emit_conversation_organization_updated(&app_clone, &updated);
-                                                    }
-                                                }
-                                            }
-                                            let is_focused = app_clone
-                                                .get_webview_window("main")
-                                                .and_then(|w| w.is_focused().ok())
-                                                .unwrap_or(false);
-                                            if !is_focused {
-                                                let is_mention_or_reply =
-                                                    super::message_mentions_user_or_all(
-                                                        dto.text.as_deref(),
-                                                        &my_username,
-                                                        is_group,
-                                                    )
-                                                        || dto
-                                                            .reply_to
-                                                            .as_ref()
-                                                            .is_some_and(|r| r.sender_id == current_user.to_string());
-                                                if should_notify_for_message(
-                                                    mode,
-                                                    is_locked,
-                                                    is_focused,
-                                                    sid,
-                                                    current_user,
-                                                    is_mention_or_reply,
-                                                    is_dnd,
-                                                ) {
-                                                    let (privacy, sound_on) = {
-                                                        let p = st.preferences.lock().expect("preferences mutex");
-                                                        (p.notification_privacy, p.notification_sound_enabled)
-                                                    };
-                                                    let masked_preview = dto
-                                                        .text
-                                                        .as_deref()
-                                                        .map(super::spoiler::mask_spoilers);
-                                                    let attachment_fallback = dto
-                                                        .attachment
-                                                        .as_ref()
-                                                        .filter(|a| a.is_spoiler)
-                                                        .map(|a| messages::spoiler_media_label(&a.mime_type))
-                                                        .unwrap_or("Sent an encrypted attachment");
-                                                    let preview = masked_preview
-                                                        .as_deref()
-                                                        .unwrap_or(attachment_fallback);
-                                                    let sender_display = st
-                                                        .session
-                                                        .lock()
-                                                        .ok()
-                                                        .and_then(|g| {
-                                                            g.as_ref().and_then(|s| {
-                                                                s.contact_nicknames.get(&sid).cloned()
-                                                            })
-                                                        })
-                                                        .unwrap_or_else(|| {
-                                                            dto.sender_display_name.clone()
-                                                        });
-                                                    dispatch_message_notification(
-                                                        &app_clone,
-                                                        cid,
-                                                        &sender_display,
-                                                        preview,
-                                                        privacy,
-                                                        is_locked,
-                                                        &st.toast_conversations,
-                                                    );
-                                                    if sound_on && !play_notification_sound_native() {
-                                                        let _ = app_clone.emit(
-                                                            "notification:play_sound",
-                                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            });
+                            ));
                         }
                         "message_reads" => {
-                            let conv_id_opt = val
-                                .pointer("/payload/data/record/conversation_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let msg_id_opt = val
-                                .pointer("/payload/data/record/message_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            schedule_taskbar_badge_refresh(app_clone.clone());
-                            if let (Some(cid), Some(mid)) = (conv_id_opt, msg_id_opt) {
-                                let st = app_clone.state::<AppState>();
-                                st.pending_seen_batch
-                                    .lock()
-                                    .expect("pending_seen_batch")
-                                    .insert((cid, mid));
-                                if !st.seen_batch_scheduled.swap(true, Ordering::SeqCst) {
-                                    tauri::async_runtime::spawn(async move {
-                                        tokio::time::sleep(std::time::Duration::from_millis(75))
-                                            .await;
-                                        let st = app_clone.state::<AppState>();
-                                        st.seen_batch_scheduled.store(false, Ordering::SeqCst);
-                                        let items: Vec<(Uuid, Uuid)> = {
-                                            let mut guard = st
-                                                .pending_seen_batch
-                                                .lock()
-                                                .expect("pending_seen_batch");
-                                            guard.drain().collect()
-                                        };
-                                        let mut by_conv: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-                                        for (c, m) in items {
-                                            by_conv.entry(c).or_default().push(m);
-                                        }
-                                        for (c, mids) in by_conv {
-                                            if let Ok(seen_map) =
-                                                messages::get_seen_receipts_for_messages(
-                                                    &st, c, &mids,
-                                                )
-                                                .await
-                                            {
-                                                let receipts: Vec<super::dto::ReadReceiptItemPayload> = mids
-                                                    .into_iter()
-                                                    .map(|m| {
-                                                        let seen_by = seen_map
-                                                            .get(&m)
-                                                            .cloned()
-                                                            .unwrap_or_default();
-                                                        super::dto::ReadReceiptItemPayload {
-                                                            message_id: m.to_string(),
-                                                            seen_by,
-                                                        }
-                                                    })
-                                                    .collect();
-                                                let _ = app_clone.emit(
-                                                    "realtime:read_receipts_batch",
-                                                    super::dto::ReadReceiptsBatchPayload {
-                                                        conversation_id: c.to_string(),
-                                                        receipts,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    });
-                                }
-                            }
+                            tauri::async_runtime::spawn(handle_realtime_read_change(
+                                app_clone, val,
+                            ));
                         }
                         "pinned_messages" => {
                             let conv_id_opt = val
@@ -987,132 +1073,19 @@ pub fn connect_realtime_for_session<R: Runtime>(
                             }
                         }
                         "conversations" | "conversation_members" => {
-                            let change_type = val
-                                .pointer("/payload/data/type")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let is_delete = change_type == "DELETE";
-                            let conv_id_opt = if is_delete {
-                                val.pointer("/payload/data/old_record/conversation_id")
-                                    .or_else(|| val.pointer("/payload/data/old_record/id"))
-                            } else {
-                                val.pointer("/payload/data/record/conversation_id")
-                                    .or_else(|| val.pointer("/payload/data/record/id"))
-                            }
-                            .and_then(|v| v.as_str())
-                            .and_then(|s| Uuid::parse_str(s).ok());
-                            let old_user_opt = val
-                                .pointer("/payload/data/old_record/user_id")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| Uuid::parse_str(s).ok());
-                            let removed_self = is_delete
-                                && (table == "conversations"
-                                    || (table == "conversation_members"
-                                        && old_user_opt == Some(current_user)));
-                            tauri::async_runtime::spawn(async move {
-                                let st = app_clone.state::<AppState>();
-                                if let Some(cid) = conv_id_opt {
-                                    if removed_self {
-                                        let outbox_changed =
-                                            conversations::purge_local_conversation_state(
-                                                &st,
-                                                current_user,
-                                                cid,
-                                            )
-                                            .await
-                                            .unwrap_or(false);
-                                        if outbox_changed {
-                                            super::outbox::emit_current_outbox_updated(&app_clone, &st);
-                                        }
-                                        let _ = app_clone.emit(
-                                            "realtime:conversation_removed",
-                                            serde_json::json!({ "conversation_id": cid.to_string() }),
-                                        );
-                                        super::refresh_taskbar_badge(&app_clone, &st).await;
-                                    } else {
-                                        st.conversation_summary_cache.remove_conversation(cid);
-                                        if let Ok(conv) =
-                                            conversations::load_conversation_dto(&st, cid).await
-                                        {
-                                            let _ = app_clone
-                                                .emit("realtime:conversation_updated", &conv);
-                                        }
-                                    }
-                                }
-                            });
+                            tauri::async_runtime::spawn(handle_realtime_membership_change(
+                                app_clone,
+                                val,
+                                current_user,
+                            ));
                         }
                         "contacts" | "contact_requests" | "blocked_users" => {
                             let _ = app_clone.emit("realtime:contact_added", serde_json::json!({}));
                         }
-                        "phone_drop_items" => {
-                            let change_type = val
-                                .pointer("/payload/data/type")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            if change_type == "INSERT" {
-                                if let Some(id_str) = val
-                                    .pointer("/payload/data/record/id")
-                                    .and_then(|v| v.as_str())
-                                {
-                                    if let Ok(item_id) = Uuid::parse_str(id_str) {
-                                        tauri::async_runtime::spawn(async move {
-                                            let st = app_clone.state::<AppState>();
-                                            if !st.is_session_unlocked() {
-                                                return;
-                                            }
-                                            if let Ok(Some(dto)) =
-                                                super::phone_drop::decrypt_phone_drop_item_by_id_core(
-                                                    &st, item_id,
-                                                )
-                                                .await
-                                            {
-                                                let _ =
-                                                    app_clone.emit("phone_drop:item_added", &dto);
-                                            }
-                                        });
-                                    }
-                                }
-                            } else if change_type == "DELETE" {
-                                if let Some(id_str) = val
-                                    .pointer("/payload/data/old_record/id")
-                                    .and_then(|v| v.as_str())
-                                {
-                                    if let Ok(item_id) = Uuid::parse_str(id_str) {
-                                        let st = app_clone.state::<AppState>();
-                                        st.media_cache.remove_by_message_id(item_id);
-                                        let _ = app_clone.emit(
-                                            "phone_drop:item_deleted",
-                                            serde_json::json!({ "id": item_id.to_string() }),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        "phone_drop_channels" => {
-                            let change_type = val
-                                .pointer("/payload/data/type")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            if change_type == "DELETE" {
-                                let deleted_id = val
-                                    .pointer("/payload/data/old_record/id")
-                                    .and_then(|v| v.as_str())
-                                    .and_then(|s| Uuid::parse_str(s).ok());
-                                tauri::async_runtime::spawn(async move {
-                                    let st = app_clone.state::<AppState>();
-                                    if let Ok(true) =
-                                        super::phone_drop::clear_stale_phone_drop_pairing_core(
-                                            &st, deleted_id,
-                                        )
-                                        .await
-                                    {
-                                        let _ = app_clone.emit(
-                                            "phone_drop:unpaired",
-                                            serde_json::json!({}),
-                                        );
-                                    }
-                                });
-                            }
+                        "phone_drop_items" | "phone_drop_channels" => {
+                            tauri::async_runtime::spawn(handle_realtime_phone_drop_change(
+                                app_clone, val,
+                            ));
                         }
                         _ => {}
                     }

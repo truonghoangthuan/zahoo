@@ -379,6 +379,7 @@ pub fn summary_payload_digest(nonce: &[u8], ciphertext: &[u8], signature: &[u8])
 #[derive(Clone)]
 pub struct CachedPreview {
     pub message_id: Uuid,
+    pub created_at: DateTime<Utc>,
     pub edited_at: Option<DateTime<Utc>>,
     pub is_removed: bool,
     pub preview_text: Zeroizing<String>,

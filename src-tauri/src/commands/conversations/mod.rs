@@ -535,6 +535,7 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                     conv.id,
                     CachedPreview {
                         message_id: last.id,
+                        created_at: last.created_at,
                         edited_at: last.edited_at,
                         is_removed: true,
                         preview_text: Zeroizing::new(text),
@@ -609,6 +610,7 @@ pub async fn conversation_list_core(state: &AppState) -> Result<Vec<Conversation
                                             conv.id,
                                             CachedPreview {
                                                 message_id: last.id,
+                                                created_at: last.created_at,
                                                 edited_at: last.edited_at,
                                                 is_removed: false,
                                                 preview_text: Zeroizing::new(p_text.clone()),
