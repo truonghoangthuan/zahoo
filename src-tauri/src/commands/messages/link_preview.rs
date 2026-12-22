@@ -38,11 +38,24 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_forbidden_ipv4(mapped);
             }
+            let segments = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
+                // NAT64 well-known prefix 64:ff9b::/96
+                || (segments[0] == 0x0064
+                    && segments[1] == 0xff9b
+                    && segments[2..6] == [0, 0, 0, 0])
+                // 6to4 2002::/16
+                || segments[0] == 0x2002
+                // Teredo 2001:0000::/32
+                || (segments[0] == 0x2001 && segments[1] == 0x0000)
+                // Deprecated site-local fec0::/10
+                || (segments[0] & 0xffc0) == 0xfec0
+                // Deprecated IPv4-compatible ::/96
+                || segments[0..6] == [0; 6]
         }
     }
 }
@@ -303,6 +316,7 @@ pub async fn fetch_link_preview_safe(raw_url: &str) -> Option<LinkPreviewMetadat
         }
 
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .timeout(remaining)
             .resolve_to_addrs(&host, &addrs)

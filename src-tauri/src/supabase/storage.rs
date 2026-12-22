@@ -3,6 +3,40 @@ use uuid::Uuid;
 use super::{SupabaseClient, SupabaseError};
 
 const UPLOAD_CHUNK_SIZE: usize = 64 * 1024;
+pub const MAX_CHAT_MEDIA_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024 + 65_536;
+pub const MAX_AVATAR_DOWNLOAD_BYTES: usize = 5 * 1024 * 1024;
+
+async fn read_bounded_body(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+    chunk_timeout: Option<std::time::Duration>,
+) -> Result<Vec<u8>, SupabaseError> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(SupabaseError::InvalidResponse);
+        }
+    }
+    let mut out = Vec::new();
+    loop {
+        let next = match chunk_timeout {
+            Some(dur) => tokio::time::timeout(dur, resp.chunk())
+                .await
+                .map_err(|_| SupabaseError::NetworkError)?,
+            None => resp.chunk().await,
+        };
+        match next {
+            Ok(Some(chunk)) => {
+                if out.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(SupabaseError::InvalidResponse);
+                }
+                out.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return Err(SupabaseError::NetworkError),
+        }
+    }
+    Ok(out)
+}
 
 pub fn validate_storage_object_path(object_path: &str) -> Result<(), SupabaseError> {
     if object_path.is_empty()
@@ -199,21 +233,14 @@ impl SupabaseClient {
                     if !resp.status().is_success() {
                         return Err(SupabaseError::NotFound("storage object"));
                     }
-                    let mut out = Vec::new();
-                    loop {
-                        match tokio::time::timeout(inactivity, resp.chunk()).await {
-                            Ok(Ok(Some(chunk))) => out.extend_from_slice(&chunk),
-                            Ok(Ok(None)) => break,
-                            Ok(Err(_)) | Err(_) => return Err(SupabaseError::NetworkError),
-                        }
-                    }
-                    Ok(out)
+                    read_bounded_body(&mut resp, MAX_CHAT_MEDIA_DOWNLOAD_BYTES, Some(inactivity))
+                        .await
                 })
                 .await
                 .map_err(|_| SupabaseError::NetworkError)?;
             }
 
-            let resp = self
+            let mut resp = self
                 .http
                 .get(&url)
                 .header("apikey", &cfg.anon_key)
@@ -224,11 +251,7 @@ impl SupabaseClient {
             if !resp.status().is_success() {
                 return Err(SupabaseError::NotFound("storage object"));
             }
-            return resp
-                .bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|_| SupabaseError::NetworkError);
+            return read_bounded_body(&mut resp, MAX_AVATAR_DOWNLOAD_BYTES, None).await;
         }
 
         let store = self.local_store.lock().expect("local store lock");

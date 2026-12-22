@@ -1,7 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use lru::LruCache;
@@ -296,7 +295,6 @@ pub struct StagedPasteEntry {
     pub bytes: Zeroizing<Vec<u8>>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    pub created_at: Instant,
 }
 
 #[derive(Default)]

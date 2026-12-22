@@ -625,7 +625,6 @@ async fn us2_staged_paste_cache_and_binary_send_and_discard() {
             bytes: Zeroizing::new(too_big),
             width: None,
             height: None,
-            created_at: std::time::Instant::now(),
         })
         .expect_err("rejects > 50 MiB");
     assert_eq!(big_err.code, "PAYLOAD_TOO_LARGE");
@@ -639,7 +638,6 @@ async fn us2_staged_paste_cache_and_binary_send_and_discard() {
                 bytes: Zeroizing::new(vec![1u8; 50 * 1024 * 1024]),
                 width: None,
                 height: None,
-                created_at: std::time::Instant::now(),
             })
             .expect("within 150 MiB");
     }
@@ -650,7 +648,6 @@ async fn us2_staged_paste_cache_and_binary_send_and_discard() {
             bytes: Zeroizing::new(vec![1u8; 8 * 1024 * 1024]),
             width: None,
             height: None,
-            created_at: std::time::Instant::now(),
         })
         .expect_err("rejects > 150 MiB");
     assert_eq!(agg_err.code, "PAYLOAD_TOO_LARGE");
@@ -1624,7 +1621,6 @@ async fn t047_batch_remove_cross_conv_mixed_empty_staged_paste_16_and_mp4_dims()
                 bytes: Zeroizing::new(vec![1, 2, 3, 4]),
                 width: Some(10),
                 height: Some(10),
-                created_at: std::time::Instant::now(),
             })
             .expect("insert paste");
         ids.push(id);

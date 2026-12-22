@@ -24,6 +24,7 @@ const COMPILE_TIME_PUBKEY: Option<&str> = option_env!("PRIVATE_TALK_UPDATER_PUBK
 const COMPILE_TIME_UPDATE_URL: Option<&str> = option_env!("PRIVATE_TALK_UPDATE_URL");
 
 pub const MAX_INSTALLER_BYTES: u64 = 104_857_600;
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -528,7 +529,7 @@ fn check_http_success(resp: &reqwest::Response, subject: &str) -> Result<(), App
 impl UpdateFeedTransport for HttpUpdateFeedTransport {
     fn fetch_manifest<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<Vec<u8>, AppError>> {
         Box::pin(async move {
-            let resp = self
+            let mut resp = self
                 .client
                 .get(url)
                 .timeout(MANIFEST_TIMEOUT)
@@ -536,17 +537,34 @@ impl UpdateFeedTransport for HttpUpdateFeedTransport {
                 .await
                 .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Unable to reach GitHub Releases."))?;
             check_http_success(&resp, "Release feed")?;
-            let bytes = tokio::time::timeout(MANIFEST_TIMEOUT, resp.bytes())
-                .await
-                .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Timed out reading release manifest."))?
-                .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Failed reading release manifest."))?;
-            if bytes.len() > 256 * 1024 {
-                return Err(AppError::new(
-                    "UPDATE_MANIFEST_INVALID",
-                    "Release manifest exceeds maximum size limit.",
-                ));
+            if let Some(len) = resp.content_length() {
+                if len > MAX_MANIFEST_BYTES as u64 {
+                    return Err(AppError::new(
+                        "UPDATE_MANIFEST_INVALID",
+                        "Release manifest exceeds maximum size limit.",
+                    ));
+                }
             }
-            Ok(bytes.to_vec())
+            let buf = tokio::time::timeout(MANIFEST_TIMEOUT, async {
+                let mut out = Vec::new();
+                while let Some(chunk) = resp
+                    .chunk()
+                    .await
+                    .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Failed reading release manifest."))?
+                {
+                    if out.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
+                        return Err(AppError::new(
+                            "UPDATE_MANIFEST_INVALID",
+                            "Release manifest exceeds maximum size limit.",
+                        ));
+                    }
+                    out.extend_from_slice(&chunk);
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|_| AppError::new("UPDATE_NETWORK_ERROR", "Timed out reading release manifest."))??;
+            Ok(buf)
         })
     }
 

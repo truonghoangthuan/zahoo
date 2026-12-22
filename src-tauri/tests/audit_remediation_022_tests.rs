@@ -12,25 +12,30 @@ use private_talk_lib::commands::conversations::{
 use private_talk_lib::commands::messages::search::search_messages_core;
 use private_talk_lib::commands::messages::{
     aggregate_poll_rows, extract_first_http_url, fetch_and_decrypt_single_message_with_digest,
-    message_edit_core, message_mark_seen_core, message_remove_batch_core, message_remove_core,
-    message_send_core, message_send_with_preview_core, parse_html_link_preview,
-    to_link_preview_dto, PastedAttachmentInput,
+    is_forbidden_ip, message_edit_core, message_mark_seen_core, message_remove_batch_core,
+    message_remove_core, message_send_core, message_send_with_preview_core,
+    parse_html_link_preview, to_link_preview_dto, PastedAttachmentInput,
 };
 use private_talk_lib::commands::spoiler::mask_spoilers;
 use private_talk_lib::commands::{
     preferences_update_extended_core, AppState, LinkPreviewDto, MessageDto, PreferencesUpdatePatch,
 };
 use private_talk_lib::crypto::aead::{
-    encrypt_and_sign_poll_vote, sign_poll_close, AttachmentMetadata, DecryptionStatus,
-    EncryptedPollVoteEnvelope, PollDefinitionEnvelope,
+    decrypt_media_attachment, encrypt_and_sign_poll_vote, encrypt_media_attachment,
+    sign_poll_close, AttachmentMetadata, DecryptionStatus, EncryptedPollVoteEnvelope,
+    PollDefinitionEnvelope,
 };
 use private_talk_lib::crypto::keys::IdentityKeyPair;
+use private_talk_lib::platform::clipboard::{
+    generate_image_thumbnail_data_url, validate_wic_dimensions,
+};
 use private_talk_lib::platform::dpapi::{AvailabilityStatus, DpapiProtectedSession};
 use private_talk_lib::state::media_cache::MediaDescriptor;
 use private_talk_lib::state::search_index::SearchIndex;
 use private_talk_lib::supabase::{
     PollClosureRow, PollVoteRow, ProfileRow, SupabaseClient, SupabaseConfig,
 };
+use private_talk_lib::updater::{HttpUpdateFeedTransport, UpdateFeedTransport};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -724,4 +729,357 @@ async fn message_mark_seen_returns_true_when_local_watermark_advances_with_recei
         .expect("duplicate mark seen");
     assert!(!duplicate, "duplicate mark seen must return Ok(false)");
     assert!(supabase.local_store.lock().expect("store").reads.is_empty());
+}
+
+#[test]
+fn decrypt_media_attachment_rejects_mismatched_size_or_spoofed_image_magic() {
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let cid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let epoch_key = [7u8; 32];
+    let tiny_png = B64
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .expect("decode tiny png");
+
+    // Spoofed magic bytes claiming image/png with exact length -> VerificationFailed
+    let spoof_plain = b"not a png";
+    let spoof_enc =
+        encrypt_media_attachment(cid, mid, 1, &epoch_key, spoof_plain).expect("encrypt spoof");
+    let spoof_meta = AttachmentMetadata {
+        mime_type: "image/png".into(),
+        file_name: "spoof.png".into(),
+        size_bytes: spoof_plain.len() as u64,
+        media_nonce: B64.encode(spoof_enc.media_nonce),
+        media_sha256: B64.encode(spoof_enc.media_sha256),
+        is_spoiler: false,
+        width: None,
+        height: None,
+    };
+    assert_eq!(
+        decrypt_media_attachment(cid, mid, 1, &epoch_key, &spoof_meta, &spoof_enc.ciphertext),
+        Err(DecryptionStatus::VerificationFailed)
+    );
+
+    // Valid PNG with mismatched size_bytes -> VerificationFailed
+    let png_enc =
+        encrypt_media_attachment(cid, mid, 1, &epoch_key, &tiny_png).expect("encrypt valid png");
+    let wrong_size_meta = AttachmentMetadata {
+        mime_type: "image/png".into(),
+        file_name: "pic.png".into(),
+        size_bytes: 9999,
+        media_nonce: B64.encode(png_enc.media_nonce),
+        media_sha256: B64.encode(png_enc.media_sha256),
+        is_spoiler: false,
+        width: None,
+        height: None,
+    };
+    assert_eq!(
+        decrypt_media_attachment(cid, mid, 1, &epoch_key, &wrong_size_meta, &png_enc.ciphertext),
+        Err(DecryptionStatus::VerificationFailed)
+    );
+
+    // Valid PNG with exact size_bytes -> Ok
+    let ok_meta = AttachmentMetadata {
+        size_bytes: tiny_png.len() as u64,
+        ..wrong_size_meta
+    };
+    let decrypted = decrypt_media_attachment(cid, mid, 1, &epoch_key, &ok_meta, &png_enc.ciphertext)
+        .expect("valid png decrypts");
+    assert_eq!(&*decrypted, tiny_png.as_slice());
+}
+
+#[test]
+fn link_preview_forbids_nat64_6to4_teredo_sitelocal_ipv6() {
+    for raw in [
+        "64:ff9b::127.0.0.1",
+        "2002:7f00:0001::1",
+        "2001::1",
+        "fec0::1",
+        "::127.0.0.1",
+    ] {
+        let ip = raw.parse().expect("parse ipv6");
+        assert!(is_forbidden_ip(ip), "expected {raw} to be forbidden");
+    }
+    assert!(!is_forbidden_ip("2606:4700:4700::1111".parse().expect("parse public ipv6")));
+}
+
+#[tokio::test]
+async fn storage_download_rejects_oversized_avatar_and_chat_media_stream() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let avatar_cap: usize = 5 * 1024 * 1024;
+    let chat_media_cap: usize = 50 * 1024 * 1024 + 65_536;
+
+    // 1. avatars chunked stream exceeding 5 MiB by 1 byte
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if sock.write_all(hdr.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![0x41u8; 64 * 1024];
+            let mut remaining = avatar_cap + 1;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                let size_line = format!("{n:x}\r\n");
+                if sock.write_all(size_line.as_bytes()).await.is_err()
+                    || sock.write_all(&chunk[..n]).await.is_err()
+                    || sock.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+                remaining -= n;
+            }
+            let _ = sock.write_all(b"0\r\n\r\n").await;
+        }
+    });
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.download_storage_object("tok", "avatars", "user/avatar.png"),
+    )
+    .await
+    .expect("avatars chunked download did not hang");
+    assert!(res.is_err(), "oversized avatars chunked stream must fail");
+    let _ = server.await;
+
+    // 2. avatars Content-Length > 5 MiB rejected upfront before body finishes
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = Arc::new(Notify::new());
+    let stop_srv = stop.clone();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                avatar_cap + 1
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            stop_srv.notified().await;
+        }
+    });
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.download_storage_object("tok", "avatars", "user/avatar.png"),
+    )
+    .await;
+    stop.notify_one();
+    let _ = server.await;
+    assert!(
+        matches!(res, Ok(Err(_))),
+        "oversized avatars Content-Length must fail upfront, got {res:?}"
+    );
+
+    // 3. chat-media Content-Length > 50 MiB + 64 KiB rejected upfront
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = Arc::new(Notify::new());
+    let stop_srv = stop.clone();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                chat_media_cap + 1
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            stop_srv.notified().await;
+        }
+    });
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.download_storage_object("tok", "chat-media", "cid/mid.enc"),
+    )
+    .await;
+    stop.notify_one();
+    let _ = server.await;
+    assert!(
+        matches!(res, Ok(Err(_))),
+        "oversized chat-media Content-Length must fail upfront, got {res:?}"
+    );
+
+    // 4. chat-media chunked stream exceeding cap by 1 byte
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if sock.write_all(hdr.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![0x42u8; 64 * 1024];
+            let mut remaining = chat_media_cap + 1;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                let size_line = format!("{n:x}\r\n");
+                if sock.write_all(size_line.as_bytes()).await.is_err()
+                    || sock.write_all(&chunk[..n]).await.is_err()
+                    || sock.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+                remaining -= n;
+            }
+            let _ = sock.write_all(b"0\r\n\r\n").await;
+        }
+    });
+    let client = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.download_storage_object("tok", "chat-media", "cid/mid.enc"),
+    )
+    .await
+    .expect("chat-media chunked download did not hang");
+    assert!(res.is_err(), "oversized chat-media chunked stream must fail");
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn updater_fetch_manifest_rejects_oversized_stream_incrementally() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let transport = HttpUpdateFeedTransport::new();
+
+    // 1. Content-Length: 300 KiB rejected upfront without waiting for body bytes.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = Arc::new(Notify::new());
+    let stop_srv = stop.clone();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                300 * 1024
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            stop_srv.notified().await;
+        }
+    });
+    let url = format!("http://{addr}/latest.json");
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        transport.fetch_manifest(&url),
+    )
+    .await;
+    stop.notify_one();
+    let _ = server.await;
+    let err = res
+        .expect("must reject upfront without waiting for body")
+        .expect_err("must reject 300 KiB manifest");
+    assert_eq!(err.code, "UPDATE_MANIFEST_INVALID");
+
+    // 2. Chunked stream sending 300 KiB without EOF must reject incrementally inside chunk loop.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = Arc::new(Notify::new());
+    let stop_srv = stop.clone();
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if sock.write_all(hdr.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![b'a'; 16 * 1024];
+            let mut remaining = 300 * 1024usize;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                let size_line = format!("{n:x}\r\n");
+                if sock.write_all(size_line.as_bytes()).await.is_err()
+                    || sock.write_all(&chunk[..n]).await.is_err()
+                    || sock.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+                remaining -= n;
+            }
+            stop_srv.notified().await;
+        }
+    });
+    let url = format!("http://{addr}/latest.json");
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        transport.fetch_manifest(&url),
+    )
+    .await;
+    stop.notify_one();
+    let _ = server.await;
+    let err = res
+        .expect("must reject incrementally before EOF")
+        .expect_err("must reject 300 KiB chunked manifest");
+    assert_eq!(err.code, "UPDATE_MANIFEST_INVALID");
+}
+
+#[test]
+fn clipboard_wic_dimension_cap_and_thumbnail_exact_stream_size() {
+    assert!(validate_wic_dimensions(25_000, 25_000).is_err());
+    assert!(validate_wic_dimensions(4096, 4096).is_ok());
+
+    #[cfg(windows)]
+    {
+        use base64::engine::general_purpose::STANDARD as B64;
+
+        let tiny_png = B64
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            .expect("decode tiny png");
+        let data_url = generate_image_thumbnail_data_url(&tiny_png, 64).expect("thumbnail");
+        let b64 = data_url
+            .strip_prefix("data:image/png;base64,")
+            .expect("png data url prefix");
+        let decoded = B64.decode(b64).expect("decode thumbnail png");
+        assert!(decoded.len() >= 8 + 12, "valid PNG length");
+        assert_eq!(&decoded[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+
+        let mut offset = 8usize;
+        let mut saw_iend = false;
+        while offset + 12 <= decoded.len() {
+            let chunk_len = u32::from_be_bytes(
+                decoded[offset..offset + 4].try_into().expect("chunk len"),
+            ) as usize;
+            let chunk_type = &decoded[offset + 4..offset + 8];
+            let next = offset + 8 + chunk_len + 4;
+            assert!(next <= decoded.len(), "truncated PNG chunk");
+            offset = next;
+            if chunk_type == b"IEND" {
+                assert_eq!(chunk_len, 0, "IEND chunk must be empty");
+                saw_iend = true;
+                break;
+            }
+        }
+        assert!(saw_iend, "PNG must contain IEND chunk");
+        assert_eq!(
+            offset,
+            decoded.len(),
+            "PNG bytes must end immediately after IEND + 4-byte CRC with zero trailing padding"
+        );
+    }
 }

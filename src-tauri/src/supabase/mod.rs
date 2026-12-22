@@ -420,10 +420,6 @@ impl SupabaseClient {
     pub fn new_local() -> Self {
         Self::new(None)
     }
-
-    pub fn is_remote(&self) -> bool {
-        self.config.is_some()
-    }
 }
 
 #[cfg(test)]
