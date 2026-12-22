@@ -1,6 +1,6 @@
 [package]
 name = "private-talk"
-version = "1.4.0"
+version = "1.4.1"
 description = "Zahoo Windows End-to-End Encrypted Desktop Chat"
 authors = ["Zahoo"]
 edition = "2021"
