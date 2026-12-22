@@ -120,6 +120,7 @@ async fn hydrate_conversation_for_search(
                     .attachment
                     .as_ref()
                     .map(|a| classify_attachment_kind(&a.mime_type));
+                let masked = super::super::spoiler::mask_spoilers(text_raw);
                 state.search_index.upsert_indexed(IndexedMessage {
                     message_id: row.id,
                     conversation_id: row.conversation_id,
@@ -130,7 +131,7 @@ async fn hydrate_conversation_for_search(
                     sender_display_name,
                     created_at: row.created_at,
                     text: Zeroizing::new(text_raw.to_string()),
-                    text_lower: Zeroizing::new(text_raw.to_lowercase()),
+                    text_lower: Zeroizing::new(masked.to_lowercase()),
                     file_name: file_raw.map(|f| Zeroizing::new(f.to_string())),
                     file_name_lower: file_raw.map(|f| Zeroizing::new(f.to_lowercase())),
                     attachment_kind,
@@ -144,9 +145,7 @@ async fn hydrate_conversation_for_search(
                     attachment_width: env.attachment.as_ref().and_then(|a| a.width),
                     attachment_height: env.attachment.as_ref().and_then(|a| a.height),
                     expires_at: env.expires_at,
-                    extracted_urls: extract_http_urls(&super::super::spoiler::mask_spoilers(
-                        text_raw,
-                    )),
+                    extracted_urls: extract_http_urls(&masked),
                 });
             }
         }

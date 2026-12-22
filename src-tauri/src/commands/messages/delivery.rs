@@ -304,6 +304,14 @@ pub(crate) async fn message_send_full_core(
                         "Attachment exceeds the 50 MB limit.",
                     ));
                 }
+                if crate::crypto::aead::is_chat_background_mime(mime_type)
+                    && crate::crypto::aead::detect_image_mime(&raw_bytes) != Some(mime_type)
+                {
+                    return Err(AppError::new(
+                        "UNSUPPORTED_MEDIA",
+                        "Image file bytes do not match file extension.",
+                    ));
+                }
                 let enc_media =
                     encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
                         .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;
@@ -462,7 +470,11 @@ pub(crate) async fn message_send_full_core(
 
     let validated_preview = link_preview
         .and_then(from_link_preview_dto)
-        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+        .filter(|lp| {
+            trimmed_text
+                .as_deref()
+                .is_some_and(|t| crate::commands::spoiler::mask_spoilers(t).contains(&lp.url))
+        });
 
     let envelope = EncryptedMessageEnvelope {
         text: trimmed_text.clone(),
@@ -659,7 +671,8 @@ pub async fn message_edit_core(
         return Err(AppError::new("INVALID_STATE", "Polls cannot be edited."));
     }
 
-    let next_link_preview = match extract_first_http_url(&trimmed) {
+    let masked_trimmed = crate::commands::spoiler::mask_spoilers(&trimmed);
+    let next_link_preview = match extract_first_http_url(&masked_trimmed) {
         None => None,
         Some(first_url) => {
             if existing_envelope
@@ -677,7 +690,7 @@ pub async fn message_edit_core(
                 if enabled {
                     fetch_link_preview_safe(&first_url)
                         .await
-                        .filter(|lp| validate_link_preview(lp) && trimmed.contains(&lp.url))
+                        .filter(|lp| validate_link_preview(lp) && masked_trimmed.contains(&lp.url))
                 } else {
                     None
                 }
@@ -905,13 +918,13 @@ pub async fn message_remove_batch_core(
         .supabase
         .rpc_remove_sent_messages_batch(&sess.supabase_access_token, sess.user_id, cid, &unique_ids)
         .await?;
-    let removed_set: HashSet<Uuid> = removed_pairs.iter().map(|(id, _)| *id).collect();
-    if removed_set.len() != unique_ids.len() {
+    if removed_pairs.is_empty() {
         return Err(AppError::new(
             "FORBIDDEN",
             "One or more messages could not be removed.",
         ));
     }
+    let removed_set: HashSet<Uuid> = removed_pairs.iter().map(|(id, _)| *id).collect();
 
     let removed_for_bm = removed_set.clone();
     let _ = state
@@ -945,6 +958,9 @@ pub async fn message_remove_batch_core(
         let mut recent = state.recent_sent_ids.lock().expect("recent_sent_ids");
         let stamp = Instant::now();
         for &mid in &unique_ids {
+            if !removed_set.contains(&mid) {
+                continue;
+            }
             recent.put(mid, stamp);
             state.media_cache.remove(cid, mid);
             state.media_descriptor_cache.remove(cid, mid);
@@ -970,9 +986,12 @@ pub async fn message_remove_batch_core(
         ),
     };
 
-    let mut removed_ids = Vec::with_capacity(unique_ids.len());
-    let mut updated_messages = Vec::with_capacity(unique_ids.len());
+    let mut removed_ids = Vec::with_capacity(removed_set.len());
+    let mut updated_messages = Vec::with_capacity(removed_set.len());
     for mid in unique_ids {
+        if !removed_set.contains(&mid) {
+            continue;
+        }
         if let Some(row) = existing_map.get(&mid) {
             removed_ids.push(mid.to_string());
             updated_messages.push(build_removed_message_dto(
@@ -1013,6 +1032,7 @@ pub async fn message_mark_seen_core(
             .supabase
             .get_messages_by_ids(&sess.supabase_access_token, &[target_mid])
             .await?;
+        let mut updated_session = None;
         if let Some(target_row) = rows
             .into_iter()
             .find(|r| r.id == target_mid && r.conversation_id == cid)
@@ -1021,7 +1041,7 @@ pub async fn message_mark_seen_core(
                 created_at: target_row.created_at,
                 message_id: target_row.id,
             };
-            state
+            updated_session = state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
                     let should_update = cur
                         .local_read_watermarks
@@ -1041,7 +1061,7 @@ pub async fn message_mark_seen_core(
         state
             .conversation_summary_cache
             .clear_unread_attention(cid);
-        return Ok(false);
+        return Ok(updated_session.is_some());
     }
 
     let inserted = state

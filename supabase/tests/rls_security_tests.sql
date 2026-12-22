@@ -795,4 +795,321 @@ BEGIN
 END;
 $$;
 
+-- 020: Audit Remediation Hardening v3 (phone_drop_items, profiles trigger, remove_sent_message,
+--      avatars_delete_own, pinned_messages UPDATE + block checks, citext lookups, count_unread_after_watermarks)
+DO $$
+DECLARE
+    alice_id uuid := '11111111-1111-4111-8111-111111111111';
+    bob_id   uuid := '22222222-2222-4222-8222-222222222222';
+    eve_id   uuid := '33333333-3333-4333-8333-333333333333';
+    group_id uuid := '44444444-4444-4444-8444-444444444444';
+    dm_id    uuid := '55555555-5555-4555-8555-555555555555';
+    eve_dm   uuid := '66666666-6666-4666-8666-666666666666';
+    pd_channel_id   uuid := gen_random_uuid();
+    eve_msg_id      uuid := gen_random_uuid();
+    alice_dm_msg_id uuid := gen_random_uuid();
+    pin_dm_msg_id   uuid := gen_random_uuid();
+    pin_dm_msg2_id  uuid := gen_random_uuid();
+    wm_t0           timestamptz := date_trunc('milliseconds', now()) + interval '1 minute';
+    wm_ts_text      text;
+    wm_id           uuid := '00000000-0000-4000-8000-000000000001';
+    tie_low_id      uuid := '00000000-0000-4000-8000-000000000000';
+    tie_hi_id       uuid := '00000000-0000-4000-8000-000000000002';
+    cur_epoch       integer;
+    eve_keys        jsonb;
+    row_cnt         integer;
+    unread_val      integer;
+    pin_owner       uuid;
+    rec_status      text;
+    rec_uid         uuid;
+    dummy_key       bytea := decode(repeat('11', 32), 'hex');
+    dummy_key_wrap  bytea := decode(repeat('55', 48), 'hex');
+    dummy_nonce     bytea := decode(repeat('22', 12), 'hex');
+    dummy_ct        bytea := decode(repeat('33', 32), 'hex');
+    dummy_sig       bytea := decode(repeat('44', 64), 'hex');
+BEGIN
+    -- Anon denials on hardened/new RPCs
+    PERFORM set_config('request.jwt.claims', '{}', true);
+    SET LOCAL ROLE anon;
+
+    BEGIN
+        PERFORM public.remove_sent_message(gen_random_uuid());
+        RAISE EXCEPTION '020 FAILED: anon executed remove_sent_message';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    BEGIN
+        PERFORM * FROM public.count_unread_after_watermarks('{}'::jsonb);
+        RAISE EXCEPTION '020 FAILED: anon executed count_unread_after_watermarks';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    -- Case-insensitive + btrim citext lookup in fetch_recovery_backup
+    SELECT f.status, f.user_id INTO rec_status, rec_uid
+    FROM public.fetch_recovery_backup('  ALICE_RLS  ', repeat('a', 64)) f;
+    IF rec_status <> 'ok' OR rec_uid <> alice_id THEN
+        RAISE EXCEPTION '020 FAILED: citext fetch_recovery_backup failed (got %, %)', rec_status, rec_uid;
+    END IF;
+
+    -- 1. Direct INSERT INTO public.phone_drop_items as authenticated fails (insufficient_privilege)
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    INSERT INTO public.phone_drop_channels (id, user_id, write_token_hash)
+    VALUES (pd_channel_id, alice_id, decode(repeat('99', 32), 'hex'));
+
+    BEGIN
+        INSERT INTO public.phone_drop_items (id, channel_id, user_id, sender, nonce, ciphertext)
+        VALUES (gen_random_uuid(), pd_channel_id, alice_id, 'desktop', dummy_nonce, dummy_ct);
+        RAISE EXCEPTION '020 FAILED: direct phone_drop_items INSERT succeeded as authenticated';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    PERFORM public.send_phone_drop_from_desktop(
+        pd_channel_id,
+        gen_random_uuid(),
+        encode(dummy_nonce, 'base64'),
+        encode(dummy_ct, 'base64')
+    );
+
+    -- 2. profiles immutability trigger blocks identity/key/username/bad avatar_path mutations
+    BEGIN
+        UPDATE public.profiles SET public_enc_key = decode(repeat('99', 32), 'hex') WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated modified public_enc_key';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.profiles SET public_sign_key = decode(repeat('99', 32), 'hex') WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated modified public_sign_key';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.profiles SET username = 'alice_changed' WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated modified username';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.profiles SET username = 'ALICE_RLS' WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated changed username casing';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.profiles SET avatar_path = bob_id::text || '/avatar.png' WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated set foreign avatar_path';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        UPDATE public.profiles SET avatar_path = alice_id::text || '/avatar.svg' WHERE id = alice_id;
+        RAISE EXCEPTION '020 FAILED: authenticated set disallowed avatar_path extension';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    UPDATE public.profiles
+    SET display_name = 'Alice Updated',
+        avatar_path = alice_id::text || '/avatar-1.png'
+    WHERE id = alice_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 1 THEN
+        RAISE EXCEPTION '020 FAILED: valid profiles display_name/avatar_path update failed';
+    END IF;
+
+    -- 2b. avatars_delete_own allows deleting only caller's own avatar object
+    RESET ROLE;
+    INSERT INTO storage.objects (bucket_id, name, owner)
+    VALUES
+        ('avatars', alice_id::text || '/del-test.png', alice_id),
+        ('avatars', bob_id::text || '/del-test.png', bob_id);
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    DELETE FROM storage.objects
+    WHERE bucket_id = 'avatars'
+      AND name = bob_id::text || '/del-test.png';
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '020 FAILED: Alice deleted Bob avatar object';
+    END IF;
+
+    DELETE FROM storage.objects
+    WHERE bucket_id = 'avatars'
+      AND name = alice_id::text || '/del-test.png';
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 1 THEN
+        RAISE EXCEPTION '020 FAILED: Alice could not delete own avatar object';
+    END IF;
+
+    -- 3. Removed group member calling remove_sent_message fails (42501)
+    SELECT c.current_epoch INTO cur_epoch FROM public.conversations c WHERE c.id = group_id;
+    SELECT jsonb_agg(
+        jsonb_build_object(
+            'epoch', e,
+            'recipient_id', eve_id,
+            'ephemeral_pub_key_b64', encode(dummy_key, 'base64'),
+            'nonce_b64', encode(dummy_nonce, 'base64'),
+            'wrapped_key_b64', encode(dummy_key_wrap, 'base64'),
+            'signature_b64', encode(dummy_sig, 'base64')
+        )
+    )
+    INTO eve_keys
+    FROM generate_series(1, cur_epoch) AS e;
+
+    PERFORM public.add_group_member_with_keys(group_id, eve_id, eve_keys);
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', eve_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    -- group_id has disappearing_ttl_seconds = 3600 from block 021 US5; pass matching expires_at
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, expires_at)
+    VALUES (eve_msg_id, group_id, eve_id, cur_epoch, dummy_nonce, dummy_ct, dummy_sig, now() + interval '1 hour');
+
+    PERFORM public.remove_or_leave_group_member(group_id, eve_id, NULL, '[]'::jsonb);
+
+    BEGIN
+        PERFORM public.remove_sent_message(eve_msg_id);
+        RAISE EXCEPTION '020 FAILED: removed group member executed remove_sent_message';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- Already-removed message cannot be removed again
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+    VALUES (alice_dm_msg_id, dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig);
+    PERFORM public.remove_sent_message(alice_dm_msg_id);
+    BEGIN
+        PERFORM public.remove_sent_message(alice_dm_msg_id);
+        RAISE EXCEPTION '020 FAILED: remove_sent_message accepted already-removed message';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    -- 4. pinned_messages re-pin via ON CONFLICT DO UPDATE succeeds when unblocked, fails when blocked
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature)
+    VALUES
+        (pin_dm_msg_id, dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig),
+        (pin_dm_msg2_id, dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig);
+
+    INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+    VALUES (dm_id, pin_dm_msg_id, alice_id);
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+    VALUES (dm_id, pin_dm_msg_id, bob_id)
+    ON CONFLICT (conversation_id, message_id)
+    DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now();
+
+    SELECT pm.pinned_by INTO pin_owner
+    FROM public.pinned_messages pm
+    WHERE pm.conversation_id = dm_id
+      AND pm.message_id = pin_dm_msg_id;
+    IF pin_owner <> bob_id THEN
+        RAISE EXCEPTION '020 FAILED: expected re-pinned row owner to be Bob';
+    END IF;
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.block_user(bob_id);
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    BEGIN
+        INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+        VALUES (dm_id, pin_dm_msg_id, bob_id)
+        ON CONFLICT (conversation_id, message_id)
+        DO UPDATE SET pinned_by = EXCLUDED.pinned_by, pinned_at = now();
+        RAISE EXCEPTION '020 FAILED: blocked direct peer re-pinned message';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    BEGIN
+        INSERT INTO public.pinned_messages (conversation_id, message_id, pinned_by)
+        VALUES (dm_id, pin_dm_msg2_id, bob_id);
+        RAISE EXCEPTION '020 FAILED: blocked direct peer pinned new message';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+
+    DELETE FROM public.pinned_messages
+    WHERE conversation_id = dm_id
+      AND message_id = pin_dm_msg_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '020 FAILED: blocked direct peer unpinned message';
+    END IF;
+
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+    PERFORM public.unblock_user(bob_id);
+
+    -- 5. count_unread_after_watermarks exact count strictly after (created_at, id), member-only,
+    --    excluding expired, removed, and self-sent messages
+    RESET ROLE;
+    INSERT INTO public.messages (id, conversation_id, sender_id, epoch, nonce, ciphertext, signature, is_removed, expires_at, created_at)
+    VALUES
+        (tie_low_id,        dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig, false, NULL, wm_t0),
+        (wm_id,             dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig, false, NULL, wm_t0),
+        (tie_hi_id,         dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig, false, NULL, wm_t0),
+        (gen_random_uuid(), dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig, false, NULL, wm_t0 + interval '1 second'),
+        (gen_random_uuid(), dm_id, bob_id,   1, dummy_nonce, dummy_ct, dummy_sig, false, NULL, wm_t0 + interval '2 seconds'),
+        (gen_random_uuid(), dm_id, alice_id, 1, NULL,        NULL,     NULL,      true,  NULL, wm_t0 + interval '3 seconds'),
+        (gen_random_uuid(), dm_id, alice_id, 1, dummy_nonce, dummy_ct, dummy_sig, false, now() - interval '1 second', wm_t0 + interval '4 seconds');
+
+    wm_ts_text := to_char(wm_t0 AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    SELECT count(*)::integer INTO row_cnt
+    FROM public.count_unread_after_watermarks(
+        jsonb_build_object(
+            dm_id::text,  jsonb_build_object('created_at', wm_ts_text, 'message_id', wm_id::text),
+            eve_dm::text, jsonb_build_object('created_at', wm_ts_text, 'message_id', wm_id::text)
+        )
+    );
+    IF row_cnt <> 1 THEN
+        RAISE EXCEPTION '020 FAILED: expected 1 member conversation row, got %', row_cnt;
+    END IF;
+
+    SELECT w.unread_count INTO unread_val
+    FROM public.count_unread_after_watermarks(
+        jsonb_build_object(
+            dm_id::text, jsonb_build_object('created_at', wm_ts_text, 'message_id', wm_id::text)
+        )
+    ) w
+    WHERE w.conversation_id = dm_id;
+    IF unread_val <> 2 THEN
+        RAISE EXCEPTION '020 FAILED: expected unread_count = 2 strictly after watermark, got %', unread_val;
+    END IF;
+
+    BEGIN
+        PERFORM * FROM public.count_unread_after_watermarks(
+            (
+                SELECT jsonb_object_agg(
+                    gen_random_uuid()::text,
+                    jsonb_build_object('created_at', wm_ts_text, 'message_id', wm_id::text)
+                )
+                FROM generate_series(1, 501)
+            )
+        );
+        RAISE EXCEPTION '020 FAILED: count_unread_after_watermarks accepted 501 entries';
+    EXCEPTION WHEN SQLSTATE '22023' THEN
+    END;
+
+    RESET ROLE;
+END;
+$$;
+
 ROLLBACK;

@@ -1,5 +1,11 @@
 import { memo, useEffect, useState } from "react";
 import { Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
+import {
+  resolveEffectiveLastActive,
+  useLastActiveByUser,
+  useOnlineUserIdSet,
+  usePresenceByUser,
+} from "../../hooks/usePresenceAndTypingStore";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { formatDisappearingTimerLabel, formatLastActiveLabel, getInitials } from "../../lib/formatting";
 import type { ConversationDto, PresenceInfoDto } from "../../lib/types";
@@ -8,7 +14,7 @@ import type { ProfilePreviewTarget } from "../common/UserProfileCard";
 interface ChatHeaderProps {
   conversation: ConversationDto;
   currentUserId: string;
-  onlineUserIds: Set<string>;
+  onlineUserIds?: Set<string>;
   presenceByUser?: Record<string, PresenceInfoDto>;
   inspectorOpen: boolean;
   pinnedCount: number;
@@ -25,7 +31,7 @@ export const ChatHeader = memo(function ChatHeader({
   conversation,
   currentUserId,
   onlineUserIds,
-  presenceByUser = {},
+  presenceByUser,
   inspectorOpen,
   pinnedCount,
   searchOpen,
@@ -36,6 +42,11 @@ export const ChatHeader = memo(function ChatHeader({
   isWindowFocused = true,
   onAvatarClick,
 }: ChatHeaderProps) {
+  const storeOnlineUserIds = useOnlineUserIdSet();
+  const storePresenceByUser = usePresenceByUser();
+  const lastActiveByUser = useLastActiveByUser();
+  const effectiveOnlineUserIds = onlineUserIds ?? storeOnlineUserIds;
+  const effectivePresenceByUser = presenceByUser ?? storePresenceByUser;
   const peer = !conversation.is_group
     ? conversation.members.find((m) => m.user_id !== currentUserId)
     : undefined;
@@ -57,9 +68,9 @@ export const ChatHeader = memo(function ChatHeader({
     : "Direct Chat";
 
   const peerPresence = peer
-    ? presenceByUser[peer.user_id] ?? {
+    ? effectivePresenceByUser[peer.user_id] ?? {
         availability:
-          peer.is_online || onlineUserIds.has(peer.user_id)
+          peer.is_online || effectiveOnlineUserIds.has(peer.user_id)
             ? peer.availability !== "offline"
               ? peer.availability
               : ("available" as const)
@@ -70,15 +81,25 @@ export const ChatHeader = memo(function ChatHeader({
 
   const isOnline = conversation.is_group
     ? conversation.members.some(
-        (m) => m.user_id !== currentUserId && (m.is_online || onlineUserIds.has(m.user_id))
+        (m) =>
+          m.user_id !== currentUserId &&
+          (m.is_online || effectiveOnlineUserIds.has(m.user_id))
       )
     : peerPresence !== null && peerPresence.availability !== "offline";
 
   const peerMeta = peerPresence ? getPresenceMeta(peerPresence.availability) : null;
 
+  const peerLastActiveRaw = peer
+    ? resolveEffectiveLastActive(
+        peer.user_id,
+        lastActiveByUser,
+        peerPresence?.last_active_at,
+        peer.last_active_at
+      )
+    : null;
   const peerLastActive =
     !conversation.is_group && !isOnline
-      ? formatLastActiveLabel(peerPresence?.last_active_at ?? peer?.last_active_at)
+      ? formatLastActiveLabel(peerLastActiveRaw)
       : null;
 
   useEffect(() => {

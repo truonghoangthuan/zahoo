@@ -263,6 +263,12 @@ pub(crate) async fn decrypt_message_row(
     decrypt_message_row_with_options(state, row, false).await
 }
 
+fn evict_failed_message_caches(state: &AppState, row: &MessageRow) {
+    state.media_cache.remove(row.conversation_id, row.id);
+    state.media_descriptor_cache.remove(row.conversation_id, row.id);
+    state.search_index.remove_message(row.conversation_id, row.id);
+}
+
 pub(super) async fn decrypt_message_row_with_context(
     state: &AppState,
     sess: &DpapiProtectedSession,
@@ -276,6 +282,7 @@ pub(super) async fn decrypt_message_row_with_context(
         let sender_avatar_url = resolve_avatar_url(&sender.avatar_path);
         state.media_cache.remove(row.conversation_id, row.id);
         state.media_descriptor_cache.remove(row.conversation_id, row.id);
+        state.search_index.remove_message(row.conversation_id, row.id);
         return Ok(MessageDto {
             id: row.id.to_string(),
             conversation_id: row.conversation_id.to_string(),
@@ -311,6 +318,7 @@ pub(super) async fn decrypt_message_row_with_context(
         let sender_avatar_url = resolve_avatar_url(&sender.avatar_path);
         state.media_cache.remove(row.conversation_id, row.id);
         state.media_descriptor_cache.remove(row.conversation_id, row.id);
+        state.search_index.remove_message(row.conversation_id, row.id);
         return Ok(empty_status_message_dto(
             row,
             DecryptionStatus::Expired,
@@ -331,14 +339,17 @@ pub(super) async fn decrypt_message_row_with_context(
     let (Some(nonce), Some(ciphertext), Some(signature)) =
         (&row.nonce, &row.ciphertext, &row.signature)
     else {
+        evict_failed_message_caches(state, &row);
         return Ok(failed_message_dto(row, sender.username, sender.display_name, sender_avatar_url, seen_by));
     };
 
     let Ok(epoch_key) = epoch_key_res else {
+        evict_failed_message_caches(state, &row);
         return Ok(failed_message_dto(row, sender.username, sender.display_name, sender_avatar_url, seen_by));
     };
 
     let Ok(sender_sign_pub) = to_fixed_32(&sender.public_sign_key) else {
+        evict_failed_message_caches(state, &row);
         return Ok(failed_message_dto(row, sender.username, sender.display_name, sender_avatar_url, seen_by));
     };
 
@@ -354,6 +365,7 @@ pub(super) async fn decrypt_message_row_with_context(
     ) {
         Ok(env) if env.expires_at == row.expires_at => env,
         _ => {
+            evict_failed_message_caches(state, &row);
             return Ok(failed_message_dto(
                 row,
                 sender.username,
@@ -376,6 +388,7 @@ pub(super) async fn decrypt_message_row_with_context(
         {
             Ok(preview) => Some(preview),
             Err(()) => {
+                evict_failed_message_caches(state, &row);
                 return Ok(failed_message_dto(
                     row,
                     sender.username,
@@ -398,6 +411,7 @@ pub(super) async fn decrypt_message_row_with_context(
             )
         })
     {
+        evict_failed_message_caches(state, &row);
         return Ok(failed_message_dto(
             row,
             sender.username,
@@ -426,6 +440,7 @@ pub(super) async fn decrypt_message_row_with_context(
     let poll_dto = if let Some(poll_def) = envelope.poll {
         let meta = resolve_conversation_meta(state, sess, row.conversation_id).await?;
         if !meta.is_group {
+            evict_failed_message_caches(state, &row);
             return Ok(failed_message_dto(
                 row,
                 sender.username,
@@ -1058,6 +1073,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         if row.is_removed {
             state.media_cache.remove(row.conversation_id, row.id);
             state.media_descriptor_cache.remove(row.conversation_id, row.id);
+            state.search_index.remove_message(row.conversation_id, row.id);
             out.push(MessageDto {
                 id: row.id.to_string(),
                 conversation_id: row.conversation_id.to_string(),
@@ -1092,6 +1108,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         if super::is_message_expired(row.expires_at, now) {
             state.media_cache.remove(row.conversation_id, row.id);
             state.media_descriptor_cache.remove(row.conversation_id, row.id);
+            state.search_index.remove_message(row.conversation_id, row.id);
             out.push(empty_status_message_dto(
                 row,
                 DecryptionStatus::Expired,
@@ -1104,6 +1121,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         }
 
         if self_ref_failed {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,
@@ -1115,6 +1133,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         }
 
         let Some(envelope) = maybe_env else {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,
@@ -1180,6 +1199,7 @@ pub(super) async fn hydrate_messages_with_wave2(
                 }))
             || (!conv_is_group && envelope.poll.is_some())
         {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,

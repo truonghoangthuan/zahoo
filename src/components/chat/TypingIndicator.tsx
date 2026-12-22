@@ -1,5 +1,7 @@
+import { memo, useMemo } from "react";
 import type { TypingUserDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
+import { useConversationTypingUsers } from "../../hooks/usePresenceAndTypingStore";
 
 interface TypingIndicatorProps {
   typingUsers: TypingUserDto[];
@@ -28,3 +30,29 @@ export function TypingIndicator({ typingUsers, contactNicknames }: TypingIndicat
     </div>
   );
 }
+
+interface ConversationTypingIndicatorProps {
+  conversationId: string;
+  currentUserId: string;
+  contactNicknames?: Record<string, string>;
+}
+
+export const ConversationTypingIndicator = memo(function ConversationTypingIndicator({
+  conversationId,
+  currentUserId,
+  contactNicknames,
+}: ConversationTypingIndicatorProps) {
+  const typingUsers = useConversationTypingUsers(conversationId);
+  const othersTyping = useMemo(
+    () => typingUsers.filter((u) => u.user_id !== currentUserId),
+    [typingUsers, currentUserId]
+  );
+
+  if (othersTyping.length === 0) return null;
+
+  return (
+    <div className="min-h-6 shrink-0 flex items-center">
+      <TypingIndicator typingUsers={othersTyping} contactNicknames={contactNicknames} />
+    </div>
+  );
+});

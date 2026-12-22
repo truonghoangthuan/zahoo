@@ -28,6 +28,34 @@ pub fn sanitize_download_filename(raw: &str) -> String {
     }
 }
 
+pub const MAX_CLIPBOARD_IMAGE_EDGE: u32 = 16_384;
+pub const MAX_CLIPBOARD_IMAGE_PIXELS: u64 = 64_000_000;
+
+pub fn validate_wic_dimensions(width: u32, height: u32) -> Result<usize, AppError> {
+    if width == 0 || height == 0 {
+        return Err(AppError::new("CLIPBOARD_ERROR", "Image has zero dimensions."));
+    }
+    if width > MAX_CLIPBOARD_IMAGE_EDGE || height > MAX_CLIPBOARD_IMAGE_EDGE {
+        return Err(AppError::new(
+            "CLIPBOARD_ERROR",
+            "Image dimensions exceed maximum allowed size.",
+        ));
+    }
+    let pixels = (width as u64)
+        .checked_mul(height as u64)
+        .ok_or_else(|| AppError::new("CLIPBOARD_ERROR", "Image pixel count overflow."))?;
+    if pixels > MAX_CLIPBOARD_IMAGE_PIXELS {
+        return Err(AppError::new(
+            "CLIPBOARD_ERROR",
+            "Image pixel count exceeds maximum allowed limit.",
+        ));
+    }
+    let byte_len = pixels
+        .checked_mul(4)
+        .ok_or_else(|| AppError::new("CLIPBOARD_ERROR", "Image size overflow."))?;
+    usize::try_from(byte_len).map_err(|_| AppError::new("CLIPBOARD_ERROR", "Image size overflow."))
+}
+
 /// Encodes a top-down 32-bit BGRA pixel buffer into a standard Windows bottom-up `CF_DIB` buffer
 /// (`BITMAPINFOHEADER` + uncompressed BGRA pixels). Zeroized automatically when dropped.
 pub fn encode_bgra_as_dib(width: u32, height: u32, top_down_bgra: &[u8]) -> Result<Zeroizing<Vec<u8>>, AppError> {
@@ -153,12 +181,10 @@ pub fn copy_image_bytes(mime_type: &str, bytes: &[u8]) -> Result<(), AppError> {
                 .GetSize(&mut width, &mut height)
                 .map_err(|_| AppError::new("CLIPBOARD_ERROR", "Failed reading image size."))?;
 
+            let buf_len = validate_wic_dimensions(width, height)?;
             let stride = width
                 .checked_mul(4)
                 .ok_or_else(|| AppError::new("CLIPBOARD_ERROR", "Image stride overflow."))?;
-            let buf_len = (stride as usize)
-                .checked_mul(height as usize)
-                .ok_or_else(|| AppError::new("CLIPBOARD_ERROR", "Image size overflow."))?;
 
             let mut bgra = Zeroizing::new(vec![0u8; buf_len]);
             converter
@@ -234,7 +260,7 @@ pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED, STREAM_SEEK_SET,
+        COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
     };
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -281,9 +307,7 @@ pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<
             let mut width = 0u32;
             let mut height = 0u32;
             frame.GetSize(&mut width, &mut height).ok()?;
-            if width == 0 || height == 0 {
-                return None;
-            }
+            validate_wic_dimensions(width, height).ok()?;
 
             let (tw, th) = if width <= max_edge && height <= max_edge {
                 (width, height)
@@ -325,12 +349,16 @@ pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<
             out_frame.Commit().ok()?;
             encoder.Commit().ok()?;
 
+            let mut stat = STATSTG::default();
+            out_stream.Stat(&mut stat, STATFLAG_NONAME).ok()?;
+            let stream_len = usize::try_from(stat.cbSize).ok()?;
             out_stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
             let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
-            let out_len = GlobalSize(out_hmem);
-            if out_len == 0 {
+            let alloc_len = GlobalSize(out_hmem);
+            if stream_len == 0 || stream_len > alloc_len {
                 return None;
             }
+            let out_len = stream_len;
             let out_ptr = GlobalLock(out_hmem);
             if out_ptr.is_null() {
                 return None;

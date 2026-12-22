@@ -38,11 +38,16 @@ interface UseRealtimeEventsOptions {
   notificationSoundEnabledRef?: React.MutableRefObject<boolean>;
   isWindowFocusedRef?: React.MutableRefObject<boolean>;
   contactNicknamesRef?: React.MutableRefObject<Record<string, string>>;
-  setOnlineUserIds: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setOnlineUserIds?: React.Dispatch<React.SetStateAction<Set<string>>>;
   setPresenceByUser?: React.Dispatch<React.SetStateAction<Record<string, PresenceInfoDto>>>;
+  onPresenceSnapshot?: (
+    onlineUserIds: string[],
+    presenceByUser?: Record<string, PresenceInfoDto>
+  ) => void;
   onLastActiveMap?: (lastActiveByUser: Record<string, string | null>) => void;
   onLocalPresenceSync?: (local: PresenceInfoDto) => void;
-  setTypingByConv: React.Dispatch<React.SetStateAction<Record<string, TypingUserDto[]>>>;
+  setTypingByConv?: React.Dispatch<React.SetStateAction<Record<string, TypingUserDto[]>>>;
+  onTypingUpdate?: (conversationId: string, typingUsers: TypingUserDto[]) => void;
   setMessages: React.Dispatch<React.SetStateAction<MessageDto[]>>;
   setPinnedMessages: React.Dispatch<React.SetStateAction<PinnedMessageDto[]>>;
   setMessageToasts: React.Dispatch<React.SetStateAction<MessageNotificationToast[]>>;
@@ -95,9 +100,11 @@ export function useRealtimeEvents({
   contactNicknamesRef,
   setOnlineUserIds,
   setPresenceByUser,
+  onPresenceSnapshot,
   onLastActiveMap,
   onLocalPresenceSync,
   setTypingByConv,
+  onTypingUpdate,
   setMessages,
   setPinnedMessages,
   setMessageToasts,
@@ -114,6 +121,10 @@ export function useRealtimeEvents({
   const countedUnreadIdsRef = useRef<Set<string>>(new Set());
   const onLiveMessageArrivedRef = useRef(onLiveMessageArrived);
   onLiveMessageArrivedRef.current = onLiveMessageArrived;
+  const onPresenceSnapshotRef = useRef(onPresenceSnapshot);
+  onPresenceSnapshotRef.current = onPresenceSnapshot;
+  const onTypingUpdateRef = useRef(onTypingUpdate);
+  onTypingUpdateRef.current = onTypingUpdate;
 
   useEffect(() => {
     countedUnreadIdsRef.current.clear();
@@ -122,7 +133,8 @@ export function useRealtimeEvents({
 
     const unlisteners = Promise.all([
       tauriClient.onPresenceChanged(({ online_user_ids, presence_by_user, last_active_by_user }) => {
-        setOnlineUserIds(new Set(online_user_ids));
+        onPresenceSnapshotRef.current?.(online_user_ids, presence_by_user);
+        setOnlineUserIds?.(new Set(online_user_ids));
         if (presence_by_user && setPresenceByUser) {
           setPresenceByUser(presence_by_user);
         }
@@ -134,7 +146,8 @@ export function useRealtimeEvents({
         }
       }),
       tauriClient.onTypingChanged(({ conversation_id, typing_users }) => {
-        setTypingByConv((prev) => ({
+        onTypingUpdateRef.current?.(conversation_id, typing_users);
+        setTypingByConv?.((prev) => ({
           ...prev,
           [conversation_id]: typing_users,
         }));
@@ -254,7 +267,11 @@ export function useRealtimeEvents({
         if (conversation_id === selectedConversationIdRef.current) {
           tauriClient
             .messageListPinned(conversation_id)
-            .then(setPinnedMessages)
+            .then((pins) => {
+              if (selectedConversationIdRef.current === conversation_id) {
+                setPinnedMessages(pins);
+              }
+            })
             .catch(() => {});
         }
       }),

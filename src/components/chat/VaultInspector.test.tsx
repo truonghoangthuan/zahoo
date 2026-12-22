@@ -316,6 +316,8 @@ describe("VaultInspector", () => {
       const actual = await importOriginal<typeof import("react")>();
       return {
         ...actual,
+        useCallback: <T,>(fn: T) => fn,
+        useSyncExternalStore: <T,>(_subscribe: unknown, getSnapshot: () => T) => getSnapshot(),
         useState: <T,>(init: T | (() => T)) => {
           const idx = cursor++;
           if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;

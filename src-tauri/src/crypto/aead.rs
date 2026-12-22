@@ -654,7 +654,7 @@ pub fn decrypt_media_attachment(
     };
 
     let aad = message_aad(conversation_id, message_id, epoch);
-    cipher
+    let plain = cipher
         .decrypt(
             Nonce::from_slice(&nonce_bytes),
             Payload {
@@ -663,7 +663,16 @@ pub fn decrypt_media_attachment(
             },
         )
         .map(Zeroizing::new)
-        .map_err(|_| DecryptionStatus::VerificationFailed)
+        .map_err(|_| DecryptionStatus::VerificationFailed)?;
+    if plain.len() as u64 != attachment_meta.size_bytes {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    if is_chat_background_mime(attachment_meta.mime_type.as_str())
+        && detect_image_mime(&plain) != Some(attachment_meta.mime_type.as_str())
+    {
+        return Err(DecryptionStatus::VerificationFailed);
+    }
+    Ok(plain)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

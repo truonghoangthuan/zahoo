@@ -287,6 +287,16 @@ impl AppState {
         expected_user_id: Uuid,
         allow_locked: bool,
     ) -> Result<DpapiProtectedSession, AppError> {
+        self.refresh_session_tokens_coordinated_force(expected_user_id, allow_locked, None)
+            .await
+    }
+
+    pub async fn refresh_session_tokens_coordinated_force(
+        &self,
+        expected_user_id: Uuid,
+        allow_locked: bool,
+        force_if_token_equals: Option<&str>,
+    ) -> Result<DpapiProtectedSession, AppError> {
         let _guard = self.refresh_lock.lock().await;
         let current = self.active_session()?;
         if current.user_id != expected_user_id {
@@ -295,7 +305,9 @@ impl AppState {
         if current.is_locked && !allow_locked {
             return Err(AppError::new("SESSION_LOCKED", "Session is locked."));
         }
-        if !jwt_is_expiring(&current.supabase_access_token, 60) {
+        let force_refresh = force_if_token_equals
+            .is_some_and(|tok| tok == current.supabase_access_token.as_str());
+        if !jwt_is_expiring(&current.supabase_access_token, 60) && !force_refresh {
             return Ok(current);
         }
 
@@ -596,6 +608,34 @@ pub fn profile_to_dto(profile: &ProfileRow) -> UserProfileDto {
     }
 }
 
+pub(crate) async fn batch_watermark_unread_counts(
+    state: &AppState,
+    sess: &DpapiProtectedSession,
+    candidate_cids: impl IntoIterator<Item = Uuid>,
+) -> std::collections::HashMap<Uuid, u32> {
+    let watermarked: std::collections::HashMap<Uuid, crate::platform::dpapi::LocalReadWatermark> =
+        candidate_cids
+            .into_iter()
+            .filter_map(|cid| {
+                sess.local_read_watermarks
+                    .get(&cid)
+                    .map(|wm| (cid, wm.clone()))
+            })
+            .collect();
+    if watermarked.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    state
+        .supabase
+        .rpc_count_unread_after_watermarks(
+            &sess.supabase_access_token,
+            sess.user_id,
+            &watermarked,
+        )
+        .await
+        .unwrap_or_default()
+}
+
 pub async fn compute_total_unread(
     state: &AppState,
     sess: &DpapiProtectedSession,
@@ -605,12 +645,30 @@ pub async fn compute_total_unread(
         .rpc_get_unread_counts(&sess.supabase_access_token, sess.user_id)
         .await?;
     let now = chrono::Utc::now();
+    let watermark_counts = batch_watermark_unread_counts(
+        state,
+        sess,
+        counts
+            .iter()
+            .filter(|(cid, &server_unread)| {
+                server_unread > 0
+                    && resolve_effective_alert_mode(sess, **cid, now)
+                        != ConversationAlertMode::Muted
+            })
+            .map(|(cid, _)| *cid),
+    )
+    .await;
     let mut total = 0u32;
     for (cid, &server_unread) in &counts {
-        if resolve_effective_alert_mode(sess, *cid, now) == ConversationAlertMode::Muted {
+        if server_unread == 0
+            || resolve_effective_alert_mode(sess, *cid, now) == ConversationAlertMode::Muted
+        {
             continue;
         }
-        let effective_unread = resolve_effective_unread(state, sess, *cid, server_unread, false).await;
+        let effective_unread = match watermark_counts.get(cid) {
+            Some(&local) => local.min(server_unread),
+            None => server_unread,
+        };
         total = total.saturating_add(effective_unread);
     }
     Ok(total)

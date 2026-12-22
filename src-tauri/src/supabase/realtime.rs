@@ -93,6 +93,32 @@ fn parse_presence_share_last_active(val: &serde_json::Value) -> bool {
         .unwrap_or(true)
 }
 
+/// Returns `true` when an incoming Phoenix control frame requires tearing down and reconnecting
+/// the WebSocket. A `phx_close` on a previously left `realtime:room:<cid>` is expected after room
+/// switches and must not drop the socket.
+pub fn should_reconnect_on_control_frame(
+    val: &serde_json::Value,
+    active_room: Option<Uuid>,
+) -> bool {
+    let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
+    match event {
+        "phx_error" => true,
+        "phx_close" => {
+            let topic = val.get("topic").and_then(|t| t.as_str()).unwrap_or("");
+            if let Some(cid_str) = topic.strip_prefix("realtime:room:") {
+                if let Ok(cid) = Uuid::parse_str(cid_str) {
+                    return Some(cid) == active_room;
+                }
+            }
+            true
+        }
+        "phx_reply" | "system" => {
+            val.pointer("/payload/status").and_then(|s| s.as_str()) == Some("error")
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypingUserDto {
     pub user_id: Uuid,
@@ -188,15 +214,6 @@ impl RealtimeManager {
             }
         } else {
             self.local_presence.lock().expect("local_presence lock").clone()
-        }
-    }
-
-    pub fn set_user_online(&self, user_id: Uuid, online: bool) {
-        let mut guard = self.presence_by_user.lock().expect("presence_by_user lock");
-        if online {
-            guard.entry(user_id).or_default();
-        } else {
-            guard.remove(&user_id);
         }
     }
 
@@ -684,18 +701,13 @@ impl RealtimeManager {
                             match incoming {
                                 Some(Ok(WsMessage::Text(text))) => {
                                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                                        let event = val.get("event").and_then(|e| e.as_str()).unwrap_or("");
-                                        if event == "phx_error"
-                                            || event == "phx_close"
-                                            || (event == "phx_reply"
-                                                && val.pointer("/payload/status").and_then(|s| s.as_str())
-                                                    == Some("error"))
-                                            || (event == "system"
-                                                && val.pointer("/payload/status").and_then(|s| s.as_str())
-                                                    == Some("error"))
-                                        {
+                                        let current_active =
+                                            *active_room.lock().expect("active_room lock");
+                                        if should_reconnect_on_control_frame(&val, current_active) {
                                             break false;
                                         }
+                                        let event =
+                                            val.get("event").and_then(|e| e.as_str()).unwrap_or("");
                                         if event == "presence_state" {
                                             if let Some(map) = val.get("payload").and_then(|v| v.as_object()) {
                                                 let eff_local = if locked_away.load(Ordering::SeqCst) {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -166,13 +166,16 @@ pub async fn outbox_list_core(
     Ok(items)
 }
 
-struct PreparedOutboxItem {
+use crate::state::media_cache::StagedPasteReservation;
+
+struct PreparedOutboxItem<'a> {
     entry: OutboxEntry,
     pasted_blob: Option<(Uuid, String, String, Zeroizing<Vec<u8>>)>,
+    staged_paste_reservation: Option<StagedPasteReservation<'a>>,
 }
 
-fn prepare_outbox_item(
-    state: &AppState,
+async fn prepare_outbox_item<'a>(
+    state: &'a AppState,
     cid: Uuid,
     text: Option<String>,
     attachment_path: Option<String>,
@@ -184,7 +187,7 @@ fn prepare_outbox_item(
     attachment_is_spoiler: bool,
     requested_width: Option<u32>,
     requested_height: Option<u32>,
-) -> Result<PreparedOutboxItem, AppError> {
+) -> Result<PreparedOutboxItem<'a>, AppError> {
     let reply_uuid = match reply_to_message_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(
             Uuid::parse_str(raw.trim())
@@ -222,35 +225,65 @@ fn prepare_outbox_item(
     let mut attachment_height: Option<u32> = None;
     let mut has_pasted_attachment = false;
     let mut pasted_blob: Option<(Uuid, String, String, Zeroizing<Vec<u8>>)> = None;
+    let mut staged_paste_reservation: Option<StagedPasteReservation<'a>> = None;
 
     if let Some(ref path_str) = attachment_path {
         let path = Path::new(path_str);
-        let meta = fs::metadata(path)
-            .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))?;
-        if meta.len() == 0 {
-            return Err(AppError::new(
-                "INVALID_ATTACHMENT",
-                "Attachment file cannot be empty.",
-            ));
-        }
-        if meta.len() as usize > MAX_OUTBOX_ATTACHMENT_BYTES {
-            return Err(AppError::new(
-                "FILE_TOO_LARGE",
-                "Attachment exceeds the 50 MB limit.",
-            ));
-        }
         let raw_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("attachment");
         let mime = detect_attachment_mime(path).to_string();
         let kind_enum = classify_attachment_kind(&mime);
-        if kind_enum == crate::commands::AttachmentKind::Image {
-            if let Ok(bytes) = fs::read(path) {
-                if let Some((w, h)) = crate::commands::messages::extract_image_dimensions(&bytes) {
-                    attachment_width = Some(w);
-                    attachment_height = Some(h);
-                }
+        let path_buf = path.to_path_buf();
+        let is_image = kind_enum == crate::commands::AttachmentKind::Image;
+        let (file_len, header_bytes) = tokio::task::spawn_blocking(
+            move || -> Result<(u64, Option<Vec<u8>>), AppError> {
+                use std::io::Read;
+                let meta = fs::metadata(&path_buf)
+                    .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))?;
+                let header =
+                    if is_image && meta.len() > 0 && meta.len() as usize <= MAX_OUTBOX_ATTACHMENT_BYTES {
+                        let mut buf = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+                        let file = fs::File::open(&path_buf).map_err(|_| {
+                            AppError::new("IO_ERROR", "Unable to read attachment file.")
+                        })?;
+                        file.take(64 * 1024).read_to_end(&mut buf).map_err(|_| {
+                            AppError::new("IO_ERROR", "Unable to read attachment file.")
+                        })?;
+                        Some(buf)
+                    } else {
+                        None
+                    };
+                Ok((meta.len(), header))
+            },
+        )
+        .await
+        .map_err(|_| AppError::new("IO_ERROR", "Unable to read attachment file."))??;
+        if file_len == 0 {
+            return Err(AppError::new(
+                "INVALID_ATTACHMENT",
+                "Attachment file cannot be empty.",
+            ));
+        }
+        if file_len as usize > MAX_OUTBOX_ATTACHMENT_BYTES {
+            return Err(AppError::new(
+                "FILE_TOO_LARGE",
+                "Attachment exceeds the 50 MB limit.",
+            ));
+        }
+        if let Some(bytes) = header_bytes {
+            if crate::crypto::aead::is_chat_background_mime(&mime)
+                && crate::crypto::aead::detect_image_mime(&bytes) != Some(mime.as_str())
+            {
+                return Err(AppError::new(
+                    "UNSUPPORTED_MEDIA",
+                    "Image file bytes do not match file extension.",
+                ));
+            }
+            if let Some((w, h)) = crate::commands::messages::extract_image_dimensions(&bytes) {
+                attachment_width = Some(w);
+                attachment_height = Some(h);
             }
         } else if is_inline_media_mime(&mime) {
             if let Some((w, h)) =
@@ -267,7 +300,7 @@ fn prepare_outbox_item(
     } else if let Some(blob_id_raw) = pasted_blob_id.as_deref().filter(|s| !s.trim().is_empty()) {
         let pid = Uuid::parse_str(blob_id_raw.trim())
             .map_err(|_| AppError::new("INVALID_ID", "Invalid staged paste ID"))?;
-        let entry = state.staged_paste_cache.take(pid).ok_or_else(|| {
+        let (entry, reservation) = state.staged_paste_cache.try_reserve(pid)?.ok_or_else(|| {
             AppError::new("NOT_FOUND", "Pasted image is no longer in memory; please paste again.")
         })?;
         let kind = kind_to_str(classify_attachment_kind(&entry.mime_type)).to_string();
@@ -277,6 +310,7 @@ fn prepare_outbox_item(
         attachment_mime_type = Some(entry.mime_type.clone());
         attachment_kind = Some(kind);
         pasted_blob = Some((client_id, entry.file_name, entry.mime_type, entry.bytes));
+        staged_paste_reservation = Some(reservation);
         has_pasted_attachment = true;
     } else if let Some(pasted) = pasted_attachment {
         let raw_bytes = Zeroizing::new(
@@ -318,7 +352,11 @@ fn prepare_outbox_item(
 
     let validated_preview = link_preview
         .and_then(from_link_preview_dto)
-        .filter(|lp| trimmed_text.as_deref().is_some_and(|t| t.contains(&lp.url)));
+        .filter(|lp| {
+            trimmed_text
+                .as_deref()
+                .is_some_and(|t| crate::commands::spoiler::mask_spoilers(t).contains(&lp.url))
+        });
 
     if attachment_is_spoiler
         && !attachment_mime_type
@@ -353,7 +391,11 @@ fn prepare_outbox_item(
         created_at: Utc::now(),
     };
 
-    Ok(PreparedOutboxItem { entry, pasted_blob })
+    Ok(PreparedOutboxItem {
+        entry,
+        pasted_blob,
+        staged_paste_reservation,
+    })
 }
 
 pub async fn outbox_enqueue_core(
@@ -460,8 +502,10 @@ pub async fn outbox_enqueue_full_core(
         attachment_is_spoiler,
         attachment_width,
         attachment_height,
-    )?;
+    )
+    .await?;
 
+    let mut inserted_blob_id: Option<Uuid> = None;
     if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob {
         let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
         let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
@@ -472,15 +516,29 @@ pub async fn outbox_enqueue_full_core(
             ));
         }
         blobs.insert(blob_cid, (fname, mime, raw_bytes));
+        inserted_blob_id = Some(blob_cid);
     }
 
     let dto = outbox_entry_to_dto(&prepared.entry);
     let entry = prepared.entry;
-    state
+    if let Err(err) = state
         .mutate_session_for_user(sess.user_id, move |cur| {
             cur.outbox.push(entry);
         })
-        .await?;
+        .await
+    {
+        if let Some(blob_cid) = inserted_blob_id {
+            state
+                .outbox_pasted_blobs
+                .lock()
+                .expect("outbox pasted blobs")
+                .remove(&blob_cid);
+        }
+        return Err(err);
+    }
+    if let Some(reservation) = prepared.staged_paste_reservation {
+        let _ = reservation.commit();
+    }
 
     Ok(dto)
 }
@@ -500,6 +558,20 @@ pub async fn outbox_enqueue_batch_core(
         ));
     }
 
+    let mut seen_staged_ids: HashSet<Uuid> = HashSet::new();
+    for item in &items {
+        if let Some(raw) = item.pasted_blob_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let pid = Uuid::parse_str(raw.trim())
+                .map_err(|_| AppError::new("INVALID_ID", "Invalid staged paste ID"))?;
+            if !seen_staged_ids.insert(pid) {
+                return Err(AppError::new(
+                    "CONFLICT",
+                    "Duplicate staged paste ID in batch.",
+                ));
+            }
+        }
+    }
+
     let mut prepared_items = Vec::with_capacity(items.len());
     let mut new_pasted_bytes = 0usize;
     for item in items {
@@ -516,13 +588,15 @@ pub async fn outbox_enqueue_batch_core(
             item.attachment_is_spoiler,
             item.attachment_width,
             item.attachment_height,
-        )?;
+        )
+        .await?;
         if let Some((_, _, _, ref bytes)) = prepared.pasted_blob {
             new_pasted_bytes += bytes.len();
         }
         prepared_items.push(prepared);
     }
 
+    let mut inserted_blob_ids = Vec::new();
     {
         let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
         let current_total: usize = blobs.values().map(|(_, _, b)| b.len()).sum();
@@ -535,6 +609,7 @@ pub async fn outbox_enqueue_batch_core(
         for prepared in &mut prepared_items {
             if let Some((blob_cid, fname, mime, raw_bytes)) = prepared.pasted_blob.take() {
                 blobs.insert(blob_cid, (fname, mime, raw_bytes));
+                inserted_blob_ids.push(blob_cid);
             }
         }
     }
@@ -543,13 +618,32 @@ pub async fn outbox_enqueue_batch_core(
         .iter()
         .map(|p| outbox_entry_to_dto(&p.entry))
         .collect();
-    let entries: Vec<OutboxEntry> = prepared_items.into_iter().map(|p| p.entry).collect();
+    let mut reservations: Vec<StagedPasteReservation<'_>> = Vec::new();
+    let mut entries: Vec<OutboxEntry> = Vec::with_capacity(prepared_items.len());
+    for prepared in prepared_items {
+        if let Some(reservation) = prepared.staged_paste_reservation {
+            reservations.push(reservation);
+        }
+        entries.push(prepared.entry);
+    }
 
-    state
+    if let Err(err) = state
         .mutate_session_for_user(sess.user_id, move |cur| {
             cur.outbox.extend(entries);
         })
-        .await?;
+        .await
+    {
+        if !inserted_blob_ids.is_empty() {
+            let mut blobs = state.outbox_pasted_blobs.lock().expect("outbox pasted blobs");
+            for blob_cid in inserted_blob_ids {
+                blobs.remove(&blob_cid);
+            }
+        }
+        return Err(err);
+    }
+    for reservation in reservations {
+        let _ = reservation.commit();
+    }
 
     Ok(dtos)
 }
@@ -627,7 +721,6 @@ async fn outbox_flush_inner(
     let user_id = initial_sess.user_id;
     let mut working_outbox = initial_sess.outbox.clone();
     let mut delivered_ids: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
-    let mut failed_updates: HashMap<Uuid, (u32, OutboxStatus, Option<String>)> = HashMap::new();
     let mut processed_this_pass: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
     let mut retry_needed: Option<u32> = None;
 
@@ -655,11 +748,9 @@ async fn outbox_flush_inner(
         working_outbox.retain(|w| live_by_id.contains_key(&w.client_id));
         for w in &mut working_outbox {
             if let Some(live) = live_by_id.get(&w.client_id) {
-                if !failed_updates.contains_key(&w.client_id) {
-                    w.status = live.status;
-                    w.retry_count = live.retry_count;
-                    w.error_message = live.error_message.clone();
-                }
+                w.status = live.status;
+                w.retry_count = live.retry_count;
+                w.error_message = live.error_message.clone();
             }
         }
         for e in &cur_sess.outbox {
@@ -798,12 +889,25 @@ async fn outbox_flush_inner(
                     OutboxStatus::Failed
                 };
                 let err_msg = err.message.clone();
+                let err_msg_persist = err_msg.clone();
+                state
+                    .mutate_session_if_dirty(user_id, move |cur| {
+                        let Some(item) =
+                            cur.outbox.iter_mut().find(|e| e.client_id == target_cid)
+                        else {
+                            return false;
+                        };
+                        item.retry_count = next_retry_count;
+                        item.status = next_status;
+                        item.error_message = Some(err_msg_persist);
+                        true
+                    })
+                    .await?;
                 if let Some(item) = working_outbox.iter_mut().find(|e| e.client_id == target_cid) {
                     item.retry_count = next_retry_count;
                     item.status = next_status;
-                    item.error_message = Some(err_msg.clone());
+                    item.error_message = Some(err_msg);
                 }
-                failed_updates.insert(target_cid, (next_retry_count, next_status, Some(err_msg)));
                 reconcile_cancelled(&mut working_outbox);
                 emit(
                     "outbox:updated",
@@ -815,25 +919,6 @@ async fn outbox_flush_inner(
                 }
             }
         }
-    }
-
-    if !delivered_ids.is_empty() || !failed_updates.is_empty() {
-        let _ = state
-            .mutate_session_if_dirty(user_id, move |cur| {
-                let before_len = cur.outbox.len();
-                cur.outbox.retain(|e| !delivered_ids.contains(&e.client_id));
-                let mut mutated = cur.outbox.len() != before_len;
-                for item in &mut cur.outbox {
-                    if let Some((rc, st, msg)) = failed_updates.get(&item.client_id) {
-                        item.retry_count = *rc;
-                        item.status = *st;
-                        item.error_message = msg.clone();
-                        mutated = true;
-                    }
-                }
-                mutated
-            })
-            .await?;
     }
 
     Ok(retry_needed)

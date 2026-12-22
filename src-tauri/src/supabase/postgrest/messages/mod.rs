@@ -487,14 +487,21 @@ impl SupabaseClient {
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
-        let msg = store
-            .messages
-            .iter_mut()
-            .find(|m| m.id == message_id)
-            .ok_or(SupabaseError::NotFound("message"))?;
-        if msg.sender_id != caller_id {
-            return Err(SupabaseError::Forbidden("cannot remove another user's message"));
+        let Some(pos) = store.messages.iter().position(|m| m.id == message_id) else {
+            return Err(SupabaseError::NotFound("message"));
+        };
+        let (conv_id, sender_id, is_removed) = {
+            let m = &store.messages[pos];
+            (m.conversation_id, m.sender_id, m.is_removed)
+        };
+        let is_member = store
+            .members
+            .iter()
+            .any(|cm| cm.conversation_id == conv_id && cm.user_id == caller_id);
+        if sender_id != caller_id || is_removed || !is_member {
+            return Err(SupabaseError::Forbidden("cannot remove message"));
         }
+        let msg = &mut store.messages[pos];
         let old_path = msg.media_object_path.take();
         msg.ciphertext = None;
         msg.nonce = None;
@@ -1240,6 +1247,85 @@ impl SupabaseClient {
             })
             .count();
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    pub async fn rpc_count_unread_after_watermarks(
+        &self,
+        access_token: &str,
+        user_id: Uuid,
+        watermarks: &std::collections::HashMap<Uuid, crate::platform::dpapi::LocalReadWatermark>,
+    ) -> Result<std::collections::HashMap<Uuid, u32>, SupabaseError> {
+        #[derive(Deserialize)]
+        struct UnreadCountRow {
+            conversation_id: Uuid,
+            unread_count: i64,
+        }
+
+        if watermarks.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+
+        if self.config.is_some() {
+            let mut map_json = serde_json::Map::with_capacity(watermarks.len());
+            for (cid, wm) in watermarks {
+                map_json.insert(
+                    cid.to_string(),
+                    serde_json::json!({
+                        "created_at": wm.created_at.to_rfc3339(),
+                        "message_id": wm.message_id.to_string(),
+                    }),
+                );
+            }
+            let body = serde_json::json!({
+                "p_watermarks": serde_json::Value::Object(map_json),
+            });
+            let text = self
+                .postgrest_exec(
+                    reqwest::Method::POST,
+                    "rpc/count_unread_after_watermarks",
+                    access_token,
+                    Some(&body),
+                    &[],
+                    SupabaseError::InvalidResponse,
+                )
+                .await?;
+            let rows: Vec<UnreadCountRow> =
+                serde_json::from_str(&text).map_err(|_| SupabaseError::InvalidResponse)?;
+            return Ok(rows
+                .into_iter()
+                .map(|r| (r.conversation_id, r.unread_count.max(0) as u32))
+                .collect());
+        }
+
+        let store = self.local_store.lock().expect("local store lock");
+        let my_convs: std::collections::HashSet<Uuid> = store
+            .members
+            .iter()
+            .filter(|m| m.user_id == user_id)
+            .map(|m| m.conversation_id)
+            .collect();
+        let now = Utc::now();
+        let mut counts: std::collections::HashMap<Uuid, u32> = watermarks
+            .keys()
+            .filter(|cid| my_convs.contains(cid))
+            .map(|&cid| (cid, 0))
+            .collect();
+        for m in &store.messages {
+            let Some(wm) = watermarks.get(&m.conversation_id) else {
+                continue;
+            };
+            if !counts.contains_key(&m.conversation_id) {
+                continue;
+            }
+            if m.sender_id != user_id
+                && !m.is_removed
+                && !m.expires_at.is_some_and(|exp| exp <= now)
+                && (m.created_at, m.id) > (wm.created_at, wm.message_id)
+            {
+                *counts.entry(m.conversation_id).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
     }
 
 }

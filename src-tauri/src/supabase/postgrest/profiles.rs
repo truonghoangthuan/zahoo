@@ -97,42 +97,6 @@ impl SupabaseClient {
             .ok_or(SupabaseError::NotFound("key backup"))
     }
 
-    pub async fn update_profile_key_backup(
-        &self,
-        access_token: &str,
-        user_id: Uuid,
-        wrapped_priv_keys: &[u8],
-        kdf_salt: &[u8],
-    ) -> Result<(), SupabaseError> {
-        if self.config.is_some() {
-            let body = serde_json::json!({
-                "wrapped_priv_keys": vec_to_pg_bytea(wrapped_priv_keys),
-                "kdf_salt": vec_to_pg_bytea(kdf_salt),
-                "updated_at": Utc::now(),
-            });
-            self.postgrest_exec(
-                reqwest::Method::PATCH,
-                &format!("profile_key_backups?id=eq.{user_id}"),
-                access_token,
-                Some(&body),
-                &[],
-                SupabaseError::InvalidResponse,
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let mut store = self.local_store.lock().expect("local store lock");
-        let row = store
-            .profile_key_backups
-            .get_mut(&user_id)
-            .ok_or(SupabaseError::NotFound("key backup"))?;
-        row.wrapped_priv_keys = wrapped_priv_keys.to_vec();
-        row.kdf_salt = kdf_salt.to_vec();
-        row.updated_at = Utc::now();
-        Ok(())
-    }
-
     pub async fn rpc_set_recovery_key_backup(
         &self,
         access_token: &str,

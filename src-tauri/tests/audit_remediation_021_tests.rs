@@ -779,6 +779,7 @@ async fn expired_disappearing_messages_and_cross_conv_fetch_fail_closed_and_evic
         true,
         &exp_dto,
         None,
+        true,
     );
     assert!(state.conversation_summary_cache.get_preview(gid).is_none());
 
@@ -795,6 +796,7 @@ async fn expired_disappearing_messages_and_cross_conv_fetch_fail_closed_and_evic
         true,
         &live_dto,
         None,
+        true,
     );
     assert!(state.conversation_summary_cache.get_preview(gid).is_some());
     state.search_index.remove_by_message_id(idx_mid);

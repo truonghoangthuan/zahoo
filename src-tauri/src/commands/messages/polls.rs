@@ -45,7 +45,7 @@ pub(super) fn build_empty_poll_state(poll_def: &PollDefinitionEnvelope) -> PollS
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn aggregate_poll_rows(
+pub fn aggregate_poll_rows(
     conversation_id: Uuid,
     current_user_id: Uuid,
     conv_is_group: bool,
@@ -90,10 +90,16 @@ pub(super) fn aggregate_poll_rows(
         ) {
             continue;
         }
-        closure_by_msg.insert(
-            c.message_id,
-            (c.closed_by, profile.display_name.clone(), c.closed_at),
-        );
+        let should_replace = closure_by_msg
+            .get(&c.message_id)
+            .map(|(_, _, existing_at)| c.closed_at < *existing_at)
+            .unwrap_or(true);
+        if should_replace {
+            closure_by_msg.insert(
+                c.message_id,
+                (c.closed_by, profile.display_name.clone(), c.closed_at),
+            );
+        }
     }
 
     let def_by_msg: HashMap<Uuid, &PollDefinitionEnvelope> = poll_defs
@@ -101,7 +107,8 @@ pub(super) fn aggregate_poll_rows(
         .map(|(mid, _, def)| (*mid, def))
         .collect();
 
-    let mut votes_by_msg: HashMap<Uuid, Vec<(Uuid, String, Vec<u8>)>> = HashMap::new();
+    let mut votes_by_msg_user: HashMap<(Uuid, Uuid), (chrono::DateTime<Utc>, String, Vec<u8>)> =
+        HashMap::new();
     for row in votes {
         if !active_member_ids.contains(&row.user_id) {
             continue;
@@ -138,10 +145,25 @@ pub(super) fn aggregate_poll_rows(
         ) else {
             continue;
         };
+        let key = (row.message_id, row.user_id);
+        let should_replace = votes_by_msg_user
+            .get(&key)
+            .map(|(existing_at, _, _)| row.updated_at >= *existing_at)
+            .unwrap_or(true);
+        if should_replace {
+            votes_by_msg_user.insert(
+                key,
+                (row.updated_at, profile.display_name.clone(), env.option_indices),
+            );
+        }
+    }
+
+    let mut votes_by_msg: HashMap<Uuid, Vec<(Uuid, String, Vec<u8>)>> = HashMap::new();
+    for ((mid, uid), (_, display_name, indices)) in votes_by_msg_user {
         votes_by_msg
-            .entry(row.message_id)
+            .entry(mid)
             .or_default()
-            .push((row.user_id, profile.display_name.clone(), env.option_indices));
+            .push((uid, display_name, indices));
     }
 
     let my_id_str = current_user_id.to_string();

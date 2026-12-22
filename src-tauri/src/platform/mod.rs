@@ -18,12 +18,6 @@ pub enum PlatformError {
     DpapiUnprotectFailed,
     #[error("session storage error")]
     IoError,
-    #[error("taskbar COM update failed")]
-    TaskbarError,
-    #[error("notification error")]
-    NotificationError,
-    #[error("clipboard image operation failed")]
-    ClipboardError,
     #[error("startup registry operation failed")]
     StartupRegistryError,
 }

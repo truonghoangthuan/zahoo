@@ -51,6 +51,12 @@ import {
 
 import { SidebarRow } from "./SidebarRow";
 import { buildConversationContextMenuItems } from "./sidebarContextMenu";
+import {
+  resolveEffectiveLastActive,
+  useLastActiveByUser,
+  useOnlineUserIdSet,
+  usePresenceByUser,
+} from "../../hooks/usePresenceAndTypingStore";
 
 export type SidebarTab = "conversations" | "contacts" | "saved";
 
@@ -65,9 +71,9 @@ interface SidebarProps {
   contactRequests?: ContactRequestsOverviewDto;
   conversations: ConversationDto[];
   selectedConversationId: string | null;
-  onlineUserIds: Set<string>;
+  onlineUserIds?: Set<string>;
   presenceByUser?: Record<string, PresenceInfoDto>;
-  typingByConversation: Record<string, TypingUserDto[]>;
+  typingByConversation?: Record<string, TypingUserDto[]>;
   mutedConversationIds: string[];
   pinnedConversationIds?: string[];
   /** Conversations flagged "mark as unread" despite having zero real unread messages (issue #86). */
@@ -111,7 +117,6 @@ interface SidebarProps {
     originalDisplayName: string;
     username: string;
   }) => void;
-  onCollapseSidebar?: () => void;
   onPrewarmConversation?: (conversationId: string) => void;
   phoneDropPreview?: string;
   phoneDropTimestamp?: string | null;
@@ -125,7 +130,7 @@ export const Sidebar = memo(function Sidebar({
   conversations,
   selectedConversationId,
   onlineUserIds,
-  presenceByUser = {},
+  presenceByUser,
   typingByConversation,
   mutedConversationIds,
   pinnedConversationIds = [],
@@ -168,6 +173,11 @@ export const Sidebar = memo(function Sidebar({
   phoneDropTimestamp = null,
   phoneDropUnreadCount = 0,
 }: SidebarProps) {
+  const storeOnlineUserIds = useOnlineUserIdSet();
+  const storePresenceByUser = usePresenceByUser();
+  const lastActiveByUser = useLastActiveByUser();
+  const effectiveOnlineUserIds = onlineUserIds ?? storeOnlineUserIds;
+  const effectivePresenceByUser = presenceByUser ?? storePresenceByUser;
   const [usernameInput, setUsernameInput] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
@@ -290,11 +300,13 @@ export const Sidebar = memo(function Sidebar({
   const isConversationOnline = (conv: ConversationDto) => {
     if (conv.is_group) {
       return conv.members.some(
-        (m) => m.user_id !== currentUserId && (m.is_online || onlineUserIds.has(m.user_id))
+        (m) =>
+          m.user_id !== currentUserId &&
+          (m.is_online || effectiveOnlineUserIds.has(m.user_id))
       );
     }
     const peer = conv.members.find((m) => m.user_id !== currentUserId);
-    return peer ? peer.is_online || onlineUserIds.has(peer.user_id) : false;
+    return peer ? peer.is_online || effectiveOnlineUserIds.has(peer.user_id) : false;
   };
 
   const filteredConversations = useMemo(
@@ -316,6 +328,16 @@ export const Sidebar = memo(function Sidebar({
     [visibleConversations, pinnedIds]
   );
   const archivedSet = useMemo(() => new Set(archivedConversationIds), [archivedConversationIds]);
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const mutedSet = useMemo(() => new Set(mutedConversationIds), [mutedConversationIds]);
+  const manuallyUnreadSet = useMemo(
+    () => new Set(manuallyUnreadConversationIds),
+    [manuallyUnreadConversationIds]
+  );
+  const convById = useMemo(
+    () => new Map(conversations.map((c) => [c.id, c])),
+    [conversations]
+  );
   const unreadConversationCount = useMemo(
     () =>
       conversations.filter(
@@ -365,8 +387,8 @@ export const Sidebar = memo(function Sidebar({
   };
 
   const orderedContacts = useMemo(
-    () => sortContactsForSidebar(contacts, onlineUserIds),
-    [contacts, onlineUserIds]
+    () => sortContactsForSidebar(contacts, effectiveOnlineUserIds),
+    [contacts, effectiveOnlineUserIds]
   );
 
   return (
@@ -675,7 +697,7 @@ export const Sidebar = memo(function Sidebar({
                 </div>
               ) : (
                 orderedContacts.map((c) => {
-                  const online = c.is_online || onlineUserIds.has(c.id);
+                  const online = c.is_online || effectiveOnlineUserIds.has(c.id);
                   const showAvatar = Boolean(c.avatar_url && !failedAvatars.has(c.avatar_url));
                   const resolvedName = resolveUserDisplayName(c.id, c.display_name, contactNicknames);
                   return (
@@ -714,7 +736,13 @@ export const Sidebar = memo(function Sidebar({
                           <div className="text-[0.84375rem] leading-5 font-semibold truncate">{resolvedName}</div>
                           <div className="text-xs text-[var(--text-muted)] truncate">
                             {(() => {
-                              const lastActive = !online ? formatLastActiveLabel(c.last_active_at) : null;
+                              const lastActiveRaw = resolveEffectiveLastActive(
+                                c.id,
+                                lastActiveByUser,
+                                effectivePresenceByUser[c.id]?.last_active_at,
+                                c.last_active_at
+                              );
+                              const lastActive = !online ? formatLastActiveLabel(lastActiveRaw) : null;
                               return lastActive ? `@${c.username} · ${lastActive}` : `@${c.username}`;
                             })()}
                           </div>
@@ -842,7 +870,7 @@ export const Sidebar = memo(function Sidebar({
             </div>
           ) : (
             savedBookmarks.map((b) => {
-              const bookmarkConv = conversations.find((c) => c.id === b.conversation_id);
+              const bookmarkConv = convById.get(b.conversation_id);
               const bookmarkConvTitle = bookmarkConv
                 ? getConversationTitle(bookmarkConv, currentUserId, contactNicknames)
                 : b.conversation_title;
@@ -1053,11 +1081,11 @@ export const Sidebar = memo(function Sidebar({
             const peer = !conv.is_group
               ? conv.members.find((m) => m.user_id !== currentUserId)
               : undefined;
-            const peerPres = peer ? presenceByUser[peer.user_id] : undefined;
+            const peerPres = peer ? effectivePresenceByUser[peer.user_id] : undefined;
             const peerAvailability: PresenceInfoDto["availability"] = peer
               ? peerPres
                 ? peerPres.availability
-                : peer.is_online || onlineUserIds.has(peer.user_id)
+                : peer.is_online || effectiveOnlineUserIds.has(peer.user_id)
                 ? peer.availability !== "offline"
                   ? peer.availability
                   : "available"
@@ -1071,11 +1099,15 @@ export const Sidebar = memo(function Sidebar({
                 currentUserId={currentUserId}
                 active={conv.id === selectedConversationId}
                 online={isConversationOnline(conv)}
-                typingUsers={typingByConversation[conv.id] ?? EMPTY_TYPING_USERS}
+                typingUsers={
+                  typingByConversation
+                    ? typingByConversation[conv.id] ?? EMPTY_TYPING_USERS
+                    : undefined
+                }
                 peerAvailability={peerAvailability}
-                isPinned={pinnedIds.includes(conv.id)}
-                isMuted={mutedConversationIds.includes(conv.id)}
-                isManuallyUnread={manuallyUnreadConversationIds.includes(conv.id)}
+                isPinned={pinnedSet.has(conv.id)}
+                isMuted={mutedSet.has(conv.id)}
+                isManuallyUnread={manuallyUnreadSet.has(conv.id)}
                 draftText={getDraft(drafts, conv.id)}
                 use24Hour={use24Hour}
                 contactNicknames={contactNicknames}
@@ -1097,12 +1129,12 @@ export const Sidebar = memo(function Sidebar({
       {statusDock}
       {menuState && (() => {
         const { conv } = menuState;
-        const isMuted = mutedConversationIds.includes(conv.id);
+        const isMuted = mutedSet.has(conv.id);
         const items = buildConversationContextMenuItems({
           conv,
-          isPinned: pinnedIds.includes(conv.id),
+          isPinned: pinnedSet.has(conv.id),
           isMuted,
-          isManuallyUnread: manuallyUnreadConversationIds.includes(conv.id),
+          isManuallyUnread: manuallyUnreadSet.has(conv.id),
           isArchived: archivedSet.has(conv.id),
           timedMute: timedMutes[conv.id],
           alertMode: conversationAlertModes[conv.id] ?? (isMuted ? "muted" : "all"),

@@ -261,6 +261,7 @@ pub async fn auth_recover_account_hydrated_core(
         .supabase
         .get_profile(&tokens.access_token, tokens.user_id)
         .await?;
+    verify_profile_public_keys(&keys, &profile)?;
 
     build_unlocked_session_and_persist(
         state,

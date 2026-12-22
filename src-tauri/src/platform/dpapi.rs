@@ -562,3 +562,77 @@ pub fn load_phone_drop_pairing(
     }
     Ok(parsed.pairing.clone())
 }
+
+fn load_sidecar_resilient<T, F>(
+    path: PathBuf,
+    expected_user_id: Uuid,
+    sidecar_name: &'static str,
+    loader: F,
+    default: T,
+) -> T
+where
+    F: FnOnce() -> Result<T, PlatformError>,
+{
+    match loader() {
+        Ok(value) => value,
+        Err(PlatformError::DpapiUnprotectFailed) => {
+            let _ = fs::remove_file(&path);
+            tracing::warn!(
+                user_id = %expected_user_id,
+                sidecar = sidecar_name,
+                "Deleted corrupted or mismatched DPAPI sidecar and fell back to defaults"
+            );
+            default
+        }
+        Err(_) => {
+            tracing::warn!(
+                user_id = %expected_user_id,
+                sidecar = sidecar_name,
+                "Failed to read DPAPI sidecar and fell back to defaults"
+            );
+            default
+        }
+    }
+}
+
+pub fn load_contact_nicknames_resilient(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> HashMap<Uuid, String> {
+    let path = contact_nicknames_path(session_path, expected_user_id);
+    load_sidecar_resilient(
+        path,
+        expected_user_id,
+        "nicknames",
+        || load_contact_nicknames(session_path, expected_user_id),
+        HashMap::new(),
+    )
+}
+
+pub fn load_emoji_prefs_resilient(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> Option<DpapiProtectedEmojiPreferences> {
+    let path = emoji_prefs_path(session_path, expected_user_id);
+    load_sidecar_resilient(
+        path,
+        expected_user_id,
+        "emoji_prefs",
+        || load_emoji_prefs(session_path, expected_user_id),
+        None,
+    )
+}
+
+pub fn load_phone_drop_pairing_resilient(
+    session_path: &Path,
+    expected_user_id: Uuid,
+) -> Option<PersistedPhoneDropPairing> {
+    let path = phone_drop_pairing_path(session_path, expected_user_id);
+    load_sidecar_resilient(
+        path,
+        expected_user_id,
+        "phone_drop",
+        || load_phone_drop_pairing(session_path, expected_user_id),
+        None,
+    )
+}

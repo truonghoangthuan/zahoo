@@ -26,8 +26,9 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 5. **`public.rename_group_conversation(conv_id uuid, new_name text) RETURNS public.conversations`** (`SECURITY DEFINER`):
    - Verifies active group membership and `char_length(trim(new_name)) BETWEEN 1 AND 80`; updates `name` and `updated_at`.
 6. **`public.remove_sent_message(msg_id uuid) RETURNS text`** (`SECURITY DEFINER`):
-   - Verifies `messages.sender_id = auth.uid()`.
-   - Deletes any matching `public.pinned_messages` row (`DELETE FROM public.pinned_messages WHERE message_id = msg_id`).
+   - Revoked from `PUBLIC` and `anon`; granted only to `authenticated` (`0020`).
+   - Verifies `messages.sender_id = auth.uid()`, `NOT is_removed`, and `public.is_conversation_member(conversation_id, caller_id)` (`0020`).
+   - Deletes matching `public.pinned_messages`, `public.message_reactions`, `public.poll_votes`, and `public.poll_closures` rows.
    - Captures old `media_object_path`, sets `ciphertext = NULL, nonce = NULL, signature = NULL, media_object_path = NULL, is_removed = true, removed_at = now()`, and returns the old `media_object_path` so the caller can delete the encrypted object from the `chat-media` Storage bucket.
 7. **`public.create_conversation_with_keys(conv_id uuid, p_is_group boolean, p_name text, p_direct_pair_key text, p_member_ids uuid[], p_wrapped_keys jsonb) RETURNS public.conversations`** (`SECURITY DEFINER`):
    - Deduplicates `p_member_ids`, verifies `auth.uid()` is in `p_member_ids`, and verifies every other member is a mutual contact of `auth.uid()` with `NOT public.is_blocked_between(auth.uid(), member_id)`.
@@ -35,6 +36,9 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
    - Verifies `p_wrapped_keys` has one key per member in `p_member_ids` and zero non-members, then inserts conversation, members, and epoch 1 keys.
 8. **`public.get_unread_counts() RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`):
    - Returns exact unread counts per member conversation server-side, independent of PostgREST row caps.
+9. **`public.count_unread_after_watermarks(p_watermarks jsonb) RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`, `0020`):
+   - Revoked from `PUBLIC` and `anon`; granted only to `authenticated`. Accepts a JSON object mapping `conversation_id` UUID string -> `{ "created_at": ISO8601, "message_id": uuid }`.
+   - Returns exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.
 
 - **Expected usage**: Indexed lookups for `public.get_unread_counts()` are provided by `supabase/migrations/0005_performance_indexes.sql` (`idx_conversation_members_user_conv`, `idx_messages_conv_active_unread`, `idx_message_reads_user_conv_msg`).
 
@@ -43,7 +47,7 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | Table | Operation | RLS Policy Expression |
 |-------|-----------|-----------------------|
 | `profiles` | `SELECT` | `auth.role() = 'authenticated'` (public directory & public keys only; no private backups) |
-| `profiles` | `INSERT` / `UPDATE` | `auth.uid() = id` |
+| `profiles` | `INSERT` / `UPDATE` | `auth.uid() = id` (`0020` `BEFORE UPDATE` trigger `trg_profiles_immutable_identity` blocks `authenticated` changes to `public_enc_key`, `public_sign_key`, `username` including casing, and validates `avatar_path` format `<auth.uid()>/<safe>.(png|jpg|jpeg|webp)`) |
 | `profile_key_backups` | `SELECT` / `INSERT` / `UPDATE` | `auth.uid() = id` |
 | `contacts` | `SELECT` | `auth.uid() = user_id` |
 | `contact_requests` | `SELECT` | `auth.uid() = requester_id OR auth.uid() = recipient_id` (mutations via `SECURITY DEFINER` RPCs) |
@@ -59,8 +63,9 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | `message_reads` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
 | `message_reads` | `INSERT` / `UPDATE` | `user_id = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` (client upserts send `Prefer: resolution=ignore-duplicates` so already-read rows emit zero `UPDATE` broadcasts) |
 | `pinned_messages` | `SELECT` | `public.is_conversation_member(conversation_id, auth.uid())` |
-| `pinned_messages` | `INSERT` | `pinned_by = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid())` and target message belongs to `conversation_id` with `NOT is_removed` |
-| `pinned_messages` | `DELETE` | `public.is_conversation_member(conversation_id, auth.uid())` |
+| `pinned_messages` | `INSERT` | `pinned_by = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` and target message belongs to `conversation_id` with `NOT is_removed` (`0020`) |
+| `pinned_messages` | `UPDATE` | `USING`: `is_conversation_member` and `NOT is_direct_conversation_blocked`; `WITH CHECK`: `pinned_by = auth.uid()`, `is_conversation_member`, `NOT is_direct_conversation_blocked`, and target message belongs to `conversation_id` with `NOT is_removed` (`0020`) |
+| `pinned_messages` | `DELETE` | `public.is_conversation_member(conversation_id, auth.uid()) AND NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` (`0020`) |
 
 ---
 
@@ -68,7 +73,7 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 
 | Bucket ID | Public | Max File Size | Allowed Content Types | Encryption Policy |
 |-----------|--------|---------------|-----------------------|-------------------|
-| `avatars` | `false` (Authenticated RLS) | `5 MB` | `image/png`, `image/jpeg`, `image/webp` | Authenticated upload by `<user_id>/*`; readable by authenticated users |
+| `avatars` | `false` (Authenticated RLS) | `5 MB` | `image/png`, `image/jpeg`, `image/webp` | Authenticated upload and `DELETE` (`avatars_delete_own`) by `<user_id>/*`; readable by authenticated users |
 | `chat-media` | `false` (Conversation Member RLS) | `50 MB` | `application/octet-stream` (encrypted blob) | **Mandatory client-side `ChaCha20-Poly1305` ciphertext before upload**. Path format: `<conversation_id>/<message_id>.enc` |
 
 ---
@@ -153,3 +158,11 @@ Subscribed by the Rust Realtime manager upon login:
   - Append-only table (`id`, `reporter_id`, `title` 3–120 trimmed chars, `description` 10–4000 trimmed chars, `app_version`, `os_info`, `created_at`), indexed on `(reporter_id, created_at DESC)`.
   - RLS enabled; `REVOKE ALL` from `anon, authenticated`; `GRANT INSERT (reporter_id, title, description, app_version, os_info)` to `authenticated`; policy `bug_reports_insert_own` (`reporter_id = auth.uid()`).
   - `AFTER INSERT` trigger `trg_bug_reports_rate_limit` (`enforce_bug_report_rate_limit()`, serialized with `pg_advisory_xact_lock`) rejects `> 10` submissions per `reporter_id` in the past hour with `ERRCODE = '42501'` (`BUG_REPORT_RATE_LIMITED`), mirrored in `LocalLoopbackStore::bug_reports`.
+14. **Migration `0020_audit_remediation_hardening_v3.sql`**:
+    - Drops `phone_drop_items_insert_own` and revokes direct `INSERT` on `public.phone_drop_items` from `PUBLIC, anon, authenticated` (all writes go through `submit_phone_drop` / `send_phone_drop_from_desktop`).
+    - Adds `BEFORE UPDATE` trigger `trg_profiles_immutable_identity` (`public.enforce_profile_immutability()`) allowing `auth.uid() IS NULL` and rejecting `authenticated` changes to `public_enc_key`, `public_sign_key`, `username` (via `::text` so casing changes are also blocked), or invalid `avatar_path` values (`<auth.uid()>/<safe>.(png|jpg|jpeg|webp)` without `..`) with `ERRCODE = '42501'`.
+    - Hardens `public.remove_sent_message(uuid)` to require `NOT is_removed` and `public.is_conversation_member(conversation_id, caller_id)` and revokes execute from `PUBLIC, anon` (granted to `authenticated`).
+    - Adds `avatars_delete_own` `DELETE` policy on `storage.objects` (`bucket_id = 'avatars'` and `auth.uid()::text = (storage.foldername(name))[1]`, `TO authenticated`).
+    - Adds `pinned_messages_update_member` (`FOR UPDATE`) and `NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` guards to `pinned_messages` `INSERT`/`UPDATE`/`DELETE` policies so `INSERT ... ON CONFLICT DO UPDATE` re-pins work for active non-blocked members and fail when a direct peer is blocked.
+    - Updates `send_contact_request`, `fetch_recovery_backup`, and `complete_account_recovery` to compare `p.username = btrim(COALESCE(..., ''))::citext` directly (preserving case-insensitive `citext` equality and index usage without implicit `citext -> text` fallback).
+    - Adds `public.count_unread_after_watermarks(p_watermarks jsonb)` (`SECURITY DEFINER`, `authenticated` only) rejecting payloads with more than `500` entries (`INVALID_WATERMARKS`, `22023`) and returning exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.

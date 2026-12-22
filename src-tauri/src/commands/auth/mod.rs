@@ -62,7 +62,28 @@ fn validate_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn detect_avatar_mime_and_ext(path: &Path, bytes: &[u8]) -> Result<(&'static str, &'static str), AppError> {
+fn verify_profile_public_keys(
+    keys: &IdentityKeyPair,
+    profile: &ProfileRow,
+) -> Result<(), AppError> {
+    if keys.x25519_public.as_slice() != profile.public_enc_key.as_slice()
+        || keys.ed25519_public.as_slice() != profile.public_sign_key.as_slice()
+    {
+        return Err(AppError::new(
+            "VERIFICATION_FAILED",
+            "Account public key mismatch.",
+        ));
+    }
+    Ok(())
+}
+
+fn detect_avatar_mime_and_ext(bytes: &[u8]) -> Result<(&'static str, &'static str), AppError> {
+    if bytes.is_empty() {
+        return Err(AppError::new(
+            "INVALID_MEDIA",
+            "Avatar image cannot be empty.",
+        ));
+    }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Ok(("image/png", "png"));
     }
@@ -72,20 +93,10 @@ fn detect_avatar_mime_and_ext(path: &Path, bytes: &[u8]) -> Result<(&'static str
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Ok(("image/webp", "webp"));
     }
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "png" => Ok(("image/png", "png")),
-        "jpg" | "jpeg" => Ok(("image/jpeg", "jpg")),
-        "webp" => Ok(("image/webp", "webp")),
-        _ => Err(AppError::new(
-            "UNSUPPORTED_MEDIA",
-            "Avatar must be PNG, JPEG, or WEBP.",
-        )),
-    }
+    Err(AppError::new(
+        "UNSUPPORTED_MEDIA",
+        "Avatar must be PNG, JPEG, or WEBP.",
+    ))
 }
 
 fn hydrate_org_for_user(
@@ -229,25 +240,23 @@ pub async fn auth_register_core(
         archived_conversation_ids,
         timed_mutes,
         local_read_watermarks: HashMap::new(),
-        contact_nicknames: crate::platform::dpapi::load_contact_nicknames(
+        contact_nicknames: crate::platform::dpapi::load_contact_nicknames_resilient(
             &state.session_path,
             profile.id,
-        )
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?,
+        ),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
     };
-    let emoji_prefs = crate::platform::dpapi::load_emoji_prefs(&state.session_path, profile.id)
-        .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
+    let emoji_prefs =
+        crate::platform::dpapi::load_emoji_prefs_resilient(&state.session_path, profile.id);
     let mut dpapi_session = dpapi_session;
     if let Some(ep) = emoji_prefs {
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
         dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
     }
     dpapi_session.phone_drop_pairing =
-        crate::platform::dpapi::load_phone_drop_pairing(&state.session_path, profile.id)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
+        crate::platform::dpapi::load_phone_drop_pairing_resilient(&state.session_path, profile.id);
 
     let session_path = state.session_path.clone();
     let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -299,16 +308,15 @@ async fn build_unlocked_session_and_persist(
     let session_path_local = state.session_path.clone();
     let uid = profile.id;
     let (nicknames, emoji_prefs, loaded_phone_drop) = tokio::task::spawn_blocking(move || {
-        let nicks = crate::platform::dpapi::load_contact_nicknames(&session_path_local, uid)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames."))?;
-        let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."))?;
-        let pd = crate::platform::dpapi::load_phone_drop_pairing(&session_path_local, uid)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
-        Ok::<_, AppError>((nicks, ep, pd))
+        let nicks =
+            crate::platform::dpapi::load_contact_nicknames_resilient(&session_path_local, uid);
+        let ep = crate::platform::dpapi::load_emoji_prefs_resilient(&session_path_local, uid);
+        let pd =
+            crate::platform::dpapi::load_phone_drop_pairing_resilient(&session_path_local, uid);
+        (nicks, ep, pd)
     })
     .await
-    .map_err(|_| AppError::new("DPAPI_ERROR", "Local DPAPI prefs load failed"))??;
+    .map_err(|_| AppError::new("DPAPI_ERROR", "Local DPAPI prefs load failed"))?;
 
     let mut dpapi_session = DpapiProtectedSession {
         user_id: profile.id,
@@ -342,9 +350,6 @@ async fn build_unlocked_session_and_persist(
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
         dpapi_session.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
     }
-    dpapi_session.phone_drop_pairing =
-        crate::platform::dpapi::load_phone_drop_pairing(&state.session_path, profile.id)
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
 
     let dto = unlocked_restore_dto(&dpapi_session, profile_to_dto(&profile));
     let session_path = state.session_path.clone();
@@ -413,6 +418,8 @@ pub async fn auth_login_hydrated_core(
     })
     .await
     .map_err(|_| AppError::new("CRYPTO_ERROR", "KDF task failed"))??;
+
+    verify_profile_public_keys(&keys, &profile)?;
 
     build_unlocked_session_and_persist(
         state,
@@ -591,24 +598,20 @@ async fn auth_restore_session_core_inner(
             }
         };
         if !restored.is_locked {
-            restored.contact_nicknames =
-                crate::platform::dpapi::load_contact_nicknames(&session_path, restored.user_id)
-                    .map_err(|_| {
-                        AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
-                    })?;
+            restored.contact_nicknames = crate::platform::dpapi::load_contact_nicknames_resilient(
+                &session_path,
+                restored.user_id,
+            );
             if let Some(ep) =
-                crate::platform::dpapi::load_emoji_prefs(&session_path, restored.user_id).map_err(
-                    |_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."),
-                )?
+                crate::platform::dpapi::load_emoji_prefs_resilient(&session_path, restored.user_id)
             {
                 restored.quick_send_emojis = ep.quick_send_emojis.clone();
                 restored.quick_reaction_emojis = ep.quick_reaction_emojis.clone();
             }
-            restored.phone_drop_pairing = crate::platform::dpapi::load_phone_drop_pairing(
+            restored.phone_drop_pairing = crate::platform::dpapi::load_phone_drop_pairing_resilient(
                 &session_path,
                 restored.user_id,
-            )
-            .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."))?;
+            );
         }
         Ok(Some(restored))
     })
@@ -741,26 +744,39 @@ pub async fn profile_update_core(
 
     let mut uploaded_avatar: Option<(String, String, Vec<u8>)> = None;
     if let Some(ref file_path_str) = args.avatar_file_path {
-        let file_path = Path::new(file_path_str);
-        let meta = fs::metadata(file_path)
-            .map_err(|_| AppError::new("IO_ERROR", "Unable to read selected avatar file."))?;
-        if meta.len() as usize > MAX_AVATAR_BYTES {
-            return Err(AppError::new(
-                "FILE_TOO_LARGE",
-                "Avatar image exceeds the 5 MB limit.",
-            ));
-        }
+        let path_owned = file_path_str.clone();
+        let (mime, ext, bytes) = tokio::task::spawn_blocking(move || {
+            let file_path = Path::new(&path_owned);
+            let meta = fs::metadata(file_path)
+                .map_err(|_| AppError::new("IO_ERROR", "Unable to read selected avatar file."))?;
+            if meta.len() == 0 {
+                return Err(AppError::new(
+                    "INVALID_MEDIA",
+                    "Avatar image cannot be empty.",
+                ));
+            }
+            if meta.len() > MAX_AVATAR_BYTES as u64 {
+                return Err(AppError::new(
+                    "FILE_TOO_LARGE",
+                    "Avatar image exceeds the 5 MB limit.",
+                ));
+            }
 
-        let bytes = fs::read(file_path)
-            .map_err(|_| AppError::new("IO_ERROR", "Unable to read avatar file."))?;
-        if bytes.len() > MAX_AVATAR_BYTES {
-            return Err(AppError::new(
-                "FILE_TOO_LARGE",
-                "Avatar image exceeds the 5 MB limit.",
-            ));
-        }
+            let bytes = fs::read(file_path)
+                .map_err(|_| AppError::new("IO_ERROR", "Unable to read avatar file."))?;
+            if bytes.len() > MAX_AVATAR_BYTES {
+                return Err(AppError::new(
+                    "FILE_TOO_LARGE",
+                    "Avatar image exceeds the 5 MB limit.",
+                ));
+            }
 
-        let (mime, ext) = detect_avatar_mime_and_ext(file_path, &bytes)?;
+            let (mime, ext) = detect_avatar_mime_and_ext(&bytes)?;
+            Ok::<_, AppError>((mime, ext, bytes))
+        })
+        .await
+        .map_err(|_| AppError::new("IO_ERROR", "Avatar read task failed."))??;
+
         let object_path = format!("{}/avatar-{}.{}", sess.user_id, uuid::Uuid::new_v4(), ext);
 
         state
@@ -778,7 +794,7 @@ pub async fn profile_update_core(
     }
 
     let uploaded_avatar_path = uploaded_avatar.as_ref().map(|(p, _, _)| p.as_str());
-    let updated = state
+    let updated = match state
         .supabase
         .update_profile(
             &sess.supabase_access_token,
@@ -786,7 +802,19 @@ pub async fn profile_update_core(
             validated_name.as_deref(),
             uploaded_avatar_path,
         )
-        .await?;
+        .await
+    {
+        Ok(u) => u,
+        Err(err) => {
+            if let Some((ref new_ap, _, _)) = uploaded_avatar {
+                let _ = state
+                    .supabase
+                    .delete_storage_object(&sess.supabase_access_token, "avatars", new_ap)
+                    .await;
+            }
+            return Err(AppError::from(err));
+        }
+    };
 
     state.profile_cache.invalidate(sess.user_id);
     if let Some(ref old_ap) = sess.avatar_path {
@@ -879,7 +907,14 @@ fn spawn_post_unlock_housekeeping<R: Runtime>(app: AppHandle<R>) {
         {
             Ok(p) => Some(p),
             Err(SupabaseError::AuthRejected(_)) => {
-                match state.refresh_session_tokens_coordinated(uid, false).await {
+                match state
+                    .refresh_session_tokens_coordinated_force(
+                        uid,
+                        false,
+                        Some(&sess.supabase_access_token),
+                    )
+                    .await
+                {
                     Ok(latest) => {
                         sess = latest;
                         jwt_refreshed = true;
@@ -1203,16 +1238,11 @@ pub async fn auth_unlock_session_core(
             .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
         let keys = unwrap_private_key_bundle(&wrapped, &wrapping_key)
             .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))?;
-        let nicks = crate::platform::dpapi::load_contact_nicknames(&session_path_local, uid)
-            .map_err(|_| {
-                AppError::new("DPAPI_ERROR", "Failed to load local contact nicknames.")
-            })?;
-        let ep = crate::platform::dpapi::load_emoji_prefs(&session_path_local, uid).map_err(
-            |_| AppError::new("DPAPI_ERROR", "Failed to load local emoji preferences."),
-        )?;
-        let pd = crate::platform::dpapi::load_phone_drop_pairing(&session_path_local, uid).map_err(
-            |_| AppError::new("DPAPI_ERROR", "Failed to load local phone drop pairing."),
-        )?;
+        let nicks =
+            crate::platform::dpapi::load_contact_nicknames_resilient(&session_path_local, uid);
+        let ep = crate::platform::dpapi::load_emoji_prefs_resilient(&session_path_local, uid);
+        let pd =
+            crate::platform::dpapi::load_phone_drop_pairing_resilient(&session_path_local, uid);
         Ok::<_, AppError>((keys, nicks, ep, pd))
     })
     .await

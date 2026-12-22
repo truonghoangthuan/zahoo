@@ -819,7 +819,6 @@ pub async fn attachment_stage_pasted_bytes_core(
         bytes: bytes_zero,
         width,
         height,
-        created_at: std::time::Instant::now(),
     })?;
 
     Ok(StagedPasteDto {

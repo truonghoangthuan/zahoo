@@ -9,7 +9,7 @@ import { UserStatusDock } from "./components/layout/UserStatusDock";
 import { ChatHeader } from "./components/chat/ChatHeader";
 import { PinnedMessageBanner } from "./components/chat/PinnedMessageBanner";
 import { MessageTimeline } from "./components/chat/MessageTimeline";
-import { TypingIndicator } from "./components/chat/TypingIndicator";
+import { ConversationTypingIndicator } from "./components/chat/TypingIndicator";
 import { MessageComposer } from "./components/chat/MessageComposer";
 import { PhoneDropConversationView } from "./components/chat/PhoneDropConversationView";
 import {
@@ -48,6 +48,15 @@ import { useConversationMessages } from "./hooks/useConversationMessages";
 import { useRealtimeEvents } from "./hooks/useRealtimeEvents";
 import { useSessionLifecycle, type ActiveModal, type NicknameTarget } from "./hooks/useSessionLifecycle";
 import { useWindowFocusShield } from "./hooks/useWindowFocusShield";
+import {
+  clearTypingForConversation,
+  reconcileLastActiveSnapshot,
+  resetPresenceAndTyping,
+  resolveEffectiveLastActive,
+  setLastActiveSnapshot,
+  setPresenceSnapshot,
+  setTypingForConversation,
+} from "./hooks/usePresenceAndTypingStore";
 import { WorkspaceModals } from "./components/modals/WorkspaceModals";
 import { mergeConversationUpdate } from "./lib/conversations";
 import { resolveQuickSendEmoji } from "./lib/reactions";
@@ -91,7 +100,6 @@ import {
   applyMessageUpsertToConversations,
   clearAllAttentionIds,
   getConversationTitle,
-  isConversationUnreadForDisplay,
   removeAttentionMessageId,
 } from "./lib/ui-polish";
 import {
@@ -122,12 +130,10 @@ import type {
   DesktopPreferencesDto,
   MessageDto,
   NotificationPrivacyMode,
-  PresenceInfoDto,
   SavedBookmarkDto,
   SharedMediaItemDto,
   TaskbarBadgeStyle,
   TimedMuteDto,
-  TypingUserDto,
   UpdateStatusDto,
   UserProfileDto,
 } from "./lib/types";
@@ -137,6 +143,8 @@ import {
   pruneExpiredMessageUiState,
   reconcileLightboxAfterRemoval,
 } from "./lib/ui-polish";
+
+const NOOP_SETTER = () => {};
 
 const INITIAL_UPDATE_STATUS: UpdateStatusDto = {
   phase: "idle",
@@ -203,10 +211,6 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const { drafts, getDraft, flushDraft, clearDrafts } = useDrafts();
-  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(new Set());
-  const [typingByConv, setTypingByConv] = useState<
-    Record<string, TypingUserDto[]>
-  >({});
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [phoneDropStatus, setPhoneDropStatus] = useState<{
     paired: boolean;
@@ -253,7 +257,6 @@ export function App() {
     []
   );
   const [messageToasts, setMessageToasts] = useState<MessageNotificationToast[]>([]);
-  const [presenceByUser, setPresenceByUser] = useState<Record<string, PresenceInfoDto>>({});
   const [myAvailability, setMyAvailability] = useState<AvailabilityStatus>("available");
   const [myStatusNote, setMyStatusNote] = useState<string | null>(null);
   const [myStatusExpiresAt, setMyStatusExpiresAt] = useState<string | null>(null);
@@ -297,12 +300,19 @@ export function App() {
   const archivedConversationIdsRef = useRef<string[]>(archivedConversationIds);
   const timedMutesRef = useRef<Record<string, TimedMuteDto>>(timedMutes);
   const userRef = useRef<UserProfileDto | null>(user);
+  const sessionEpochRef = useRef(0);
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null);
+  if (prevUserIdRef.current !== (user?.id ?? null)) {
+    prevUserIdRef.current = user?.id ?? null;
+    sessionEpochRef.current += 1;
+  }
   const selectedConversationIdRef = useRef<string | null>(selectedConversationId);
   const manuallyUnreadConversationIdsRef = useRef<string[]>(manuallyUnreadConversationIds);
   const pendingOpenConversationIdRef = useRef<string | null>(null);
   const handleSelectConversationRef = useRef<(conversationId: string) => void>(() => {});
   userRef.current = user;
   selectedConversationIdRef.current = selectedConversationId;
+  mutedConversationIdsRef.current = mutedConversationIds;
   conversationAlertModesRef.current = conversationAlertModes;
   notificationSoundEnabledRef.current = desktopPreferences.notification_sound_enabled;
   pinnedConversationIdsRef.current = pinnedConversationIds;
@@ -404,19 +414,19 @@ export function App() {
   const handleSetConversationAlertMode = useCallback(
     (conversationId: string, mode: ConversationAlertMode) => {
       if (!user) return;
-      setConversationAlertModes((prev) => {
-        const nextModes = { ...prev, [conversationId]: mode };
-        const nextMuted = Object.entries(nextModes)
-          .filter(([, m]) => m === "muted")
-          .map(([id]) => id);
-        setMutedConversationIds(nextMuted);
-        saveMutedConversationIds(user.id, nextMuted);
-        saveConversationAlertModes(user.id, nextModes);
-        void tauriClient
-          .preferencesUpdate({ conversationAlertModes: nextModes })
-          .catch(() => {});
-        return nextModes;
-      });
+      const nextModes = { ...conversationAlertModesRef.current, [conversationId]: mode };
+      const nextMuted = Object.entries(nextModes)
+        .filter(([, m]) => m === "muted")
+        .map(([id]) => id);
+      conversationAlertModesRef.current = nextModes;
+      mutedConversationIdsRef.current = nextMuted;
+      setConversationAlertModes(nextModes);
+      setMutedConversationIds(nextMuted);
+      saveMutedConversationIds(user.id, nextMuted);
+      saveConversationAlertModes(user.id, nextModes);
+      void tauriClient
+        .preferencesUpdate({ conversationAlertModes: nextModes })
+        .catch(() => {});
     },
     [user]
   );
@@ -424,23 +434,21 @@ export function App() {
   const handleToggleMutedConversation = useCallback(
     (conversationId: string) => {
       if (!user) return;
-      setMutedConversationIds((prev) => {
-        const next = toggleMutedConversationId(prev, conversationId);
-        const nowMuted = next.includes(conversationId);
-        saveMutedConversationIds(user.id, next);
-        setConversationAlertModes((modes) => {
-          const nextModes: Record<string, ConversationAlertMode> = {
-            ...modes,
-            [conversationId]: nowMuted ? "muted" : "all",
-          };
-          saveConversationAlertModes(user.id, nextModes);
-          void tauriClient
-            .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
-            .catch(() => {});
-          return nextModes;
-        });
-        return next;
-      });
+      const next = toggleMutedConversationId(mutedConversationIdsRef.current, conversationId);
+      const nowMuted = next.includes(conversationId);
+      const nextModes: Record<string, ConversationAlertMode> = {
+        ...conversationAlertModesRef.current,
+        [conversationId]: nowMuted ? "muted" : "all",
+      };
+      mutedConversationIdsRef.current = next;
+      conversationAlertModesRef.current = nextModes;
+      setMutedConversationIds(next);
+      setConversationAlertModes(nextModes);
+      saveMutedConversationIds(user.id, next);
+      saveConversationAlertModes(user.id, nextModes);
+      void tauriClient
+        .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
+        .catch(() => {});
     },
     [user]
   );
@@ -468,8 +476,8 @@ export function App() {
     setLightboxMessageId,
     setForwardingMessageIds,
     setMessageToasts,
-    setOnlineUserIds,
-    setPresenceByUser,
+    setOnlineUserIds: NOOP_SETTER,
+    setPresenceByUser: NOOP_SETTER,
     setMyAvailability,
     setMyStatusNote,
     setMyStatusExpiresAt,
@@ -481,7 +489,7 @@ export function App() {
     setQuickSendEmojis,
     setQuickReactionEmojis,
     setNicknameTarget,
-    setTypingByConv,
+    setTypingByConv: NOOP_SETTER,
     setSearchOpen,
     setSearchQuery,
     setActiveModal,
@@ -545,10 +553,6 @@ export function App() {
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
-
-  useEffect(() => {
-    mutedConversationIdsRef.current = mutedConversationIds;
-  }, [mutedConversationIds]);
 
   // Mirror the total unread message count into the window/document title
   // (e.g. "(3) Zahoo") so there's a way to tell at a glance whether anything
@@ -752,11 +756,39 @@ export function App() {
   }, []);
 
   const refreshContactsAndConversations = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     const [cList, reqOverview, convList] = await Promise.all([
       tauriClient.contactList(),
       tauriClient.contactListRequests(),
       tauriClient.conversationList(),
     ]);
+    if (sessionEpochRef.current !== epoch) return;
+    const serverLastActive: Record<string, string | null> = {};
+    const recordServerLastActive = (
+      userId: string,
+      isOnline: boolean,
+      value: string | null | undefined
+    ) => {
+      if (typeof value === "string") {
+        const existing = serverLastActive[userId];
+        if (existing === null) return;
+        serverLastActive[userId] =
+          typeof existing === "string"
+            ? resolveEffectiveLastActive(userId, {}, existing, value) ?? value
+            : value;
+      } else if (!isOnline && value === null) {
+        serverLastActive[userId] = null;
+      }
+    };
+    for (const c of cList) {
+      recordServerLastActive(c.id, c.is_online, c.last_active_at);
+    }
+    for (const conv of convList) {
+      for (const m of conv.members) {
+        recordServerLastActive(m.user_id, m.is_online, m.last_active_at);
+      }
+    }
+    reconcileLastActiveSnapshot(serverLastActive);
     setContacts(cList);
     setContactRequests(reqOverview);
     setConversations(convList);
@@ -971,7 +1003,12 @@ export function App() {
     onClearConversationUnread: handleClearConversationUnread,
     onRestoreDraft: flushDraft,
   });
-  resetOnLogoutRef.current = resetOnLogout;
+  resetOnLogoutRef.current = () => {
+    sessionEpochRef.current += 1;
+    selectedConversationIdRef.current = null;
+    resetPresenceAndTyping();
+    resetOnLogout();
+  };
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -1071,12 +1108,7 @@ export function App() {
   const handleConversationRemoved = useCallback((cid: string) => {
     evictConversationCache(cid);
     flushDraft(cid, "");
-    setTypingByConv((prev) => {
-      if (!(cid in prev)) return prev;
-      const next = { ...prev };
-      delete next[cid];
-      return next;
-    });
+    clearTypingForConversation(cid);
     setSavedBookmarks((prev) => prev.filter((b) => b.conversation_id !== cid));
     setMessageToasts((prev) => prev.filter((t) => t.conversationId !== cid));
     setReplyingTo((cur) => (cur && cur.conversation_id === cid ? null : cur));
@@ -1240,38 +1272,8 @@ export function App() {
     notificationSoundEnabledRef,
     isWindowFocusedRef,
     contactNicknamesRef,
-    setOnlineUserIds,
-    setPresenceByUser,
-    onLastActiveMap: (lastActiveByUser) => {
-      setContacts((prev) => {
-        let changed = false;
-        const next = prev.map((c) => {
-          if (!Object.prototype.hasOwnProperty.call(lastActiveByUser, c.id)) return c;
-          const nextVal = lastActiveByUser[c.id];
-          if ((c.last_active_at ?? null) === (nextVal ?? null)) return c;
-          changed = true;
-          return { ...c, last_active_at: nextVal };
-        });
-        return changed ? next : prev;
-      });
-      setConversations((prev) => {
-        let anyChanged = false;
-        const next = prev.map((conv) => {
-          let convChanged = false;
-          const nextMembers = conv.members.map((m) => {
-            if (!Object.prototype.hasOwnProperty.call(lastActiveByUser, m.user_id)) return m;
-            const nextVal = lastActiveByUser[m.user_id];
-            if ((m.last_active_at ?? null) === (nextVal ?? null)) return m;
-            convChanged = true;
-            return { ...m, last_active_at: nextVal };
-          });
-          if (!convChanged) return conv;
-          anyChanged = true;
-          return { ...conv, members: nextMembers };
-        });
-        return anyChanged ? next : prev;
-      });
-    },
+    onPresenceSnapshot: setPresenceSnapshot,
+    onLastActiveMap: setLastActiveSnapshot,
     onLocalPresenceSync: (local) => {
       setMyAvailability(local.availability);
       setMyStatusNote(local.status_note);
@@ -1279,7 +1281,7 @@ export function App() {
         setMyStatusExpiresAt(null);
       }
     },
-    setTypingByConv,
+    onTypingUpdate: setTypingForConversation,
     setMessages,
     setPinnedMessages,
     setMessageToasts,
@@ -1378,9 +1380,13 @@ export function App() {
           (c) => c.id === conversation_id && (c.unread_count > 0 || c.latest_preview !== null)
         )
       ) {
+        const epoch = sessionEpochRef.current;
         void tauriClient
           .conversationList()
-          .then(setConversations)
+          .then((list) => {
+            if (sessionEpochRef.current !== epoch) return;
+            setConversations(list);
+          })
           .catch(() => {});
       }
     },
@@ -1400,10 +1406,13 @@ export function App() {
   const handleOpenProfile = useCallback(() => setActiveModal("profile"), []);
 
   const refreshPhoneDropItems = useCallback(async () => {
+    const epoch = sessionEpochRef.current;
     try {
       const items = await tauriClient.phoneDropListItems();
+      if (sessionEpochRef.current !== epoch) return;
       setPhoneDropItems(filterActivePhoneDropItems(items));
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       if (extractErrorCode(err) === "NOT_PAIRED") {
         setPhoneDropStatus({
           paired: false,
@@ -1601,6 +1610,9 @@ export function App() {
       delete nextTimed[cid];
       const nextModes = { ...curModes, [cid]: prevMode };
       const nextMuted = Object.entries(nextModes).filter(([, m]) => m === "muted").map(([id]) => id);
+      timedMutesRef.current = nextTimed;
+      conversationAlertModesRef.current = nextModes;
+      mutedConversationIdsRef.current = nextMuted;
       setTimedMutes(nextTimed);
       setConversationAlertModes(nextModes);
       setMutedConversationIds(nextMuted);
@@ -1623,6 +1635,9 @@ export function App() {
     const nextTimed = { ...curTimed, [cid]: entry };
     const nextModes = { ...curModes, [cid]: "muted" as const };
     const nextMuted = Array.from(new Set([...curMuted, cid]));
+    timedMutesRef.current = nextTimed;
+    conversationAlertModesRef.current = nextModes;
+    mutedConversationIdsRef.current = nextMuted;
     setTimedMutes(nextTimed);
     setConversationAlertModes(nextModes);
     setMutedConversationIds(nextMuted);
@@ -1666,14 +1681,73 @@ export function App() {
     );
   }, [galleryItems, lightboxMessageId]);
 
-  const activeTypingUsers = useMemo(
+  const archivedConversationIdSet = useMemo(
+    () => new Set(archivedConversationIds),
+    [archivedConversationIds]
+  );
+  const manuallyUnreadConversationIdSet = useMemo(
+    () => new Set(manuallyUnreadConversationIds),
+    [manuallyUnreadConversationIds]
+  );
+  const titlebarUnreadConversationCount = useMemo(
     () =>
-      user && activeConversation
-        ? (typingByConv[activeConversation.id] || []).filter(
-            (t) => t.user_id !== user.id
-          )
-        : [],
-    [user, activeConversation, typingByConv]
+      conversations.reduce((count, c) => {
+        if (archivedConversationIdSet.has(c.id)) return count;
+        return c.unread_count > 0 || manuallyUnreadConversationIdSet.has(c.id)
+          ? count + 1
+          : count;
+      }, 0),
+    [conversations, archivedConversationIdSet, manuallyUnreadConversationIdSet]
+  );
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      saveSidebarCollapsed(next);
+      return next;
+    });
+  }, []);
+  const handleOpenQuickSwitcher = useCallback(() => setActiveModal("quick_switcher"), []);
+  const handleOpenBugReport = useCallback(() => setActiveModal("bug_report"), []);
+  const handleOpenAllPins = useCallback(() => {
+    setInspectorOpen(true);
+    saveVaultInspectorOpen(true);
+  }, []);
+  const handleOpenPollCreator = useCallback(() => setActiveModal("poll_create"), []);
+  const handleSetDisappearingTimer = useCallback(async (ttlSeconds: number | null) => {
+    const cid = selectedConversationIdRef.current;
+    if (!cid) return;
+    const updated = await tauriClient.conversationSetDisappearingTimer(cid, ttlSeconds);
+    setConversations((prev) => mergeConversationUpdate(prev, updated));
+  }, []);
+  const handleSetBackground = useCallback(async (imageFilePath: string | null) => {
+    const cid = selectedConversationIdRef.current;
+    if (!cid) return;
+    const updated = await tauriClient.conversationSetBackground(cid, imageFilePath);
+    setConversations((prev) => mergeConversationUpdate(prev, updated));
+  }, []);
+  const handleChangeQuickSendEmoji = useCallback(async (emoji: string | null) => {
+    const cid = selectedConversationIdRef.current;
+    if (!cid) return;
+    const prefs = await tauriClient.conversationQuickEmojiSet(cid, emoji);
+    setQuickSendEmojis(prefs.quick_send_emojis);
+    setQuickReactionEmojis(prefs.quick_reaction_emojis);
+  }, []);
+  const handleChangeActiveAlertMode = useCallback(
+    (mode: ConversationAlertMode) => {
+      const cid = selectedConversationIdRef.current;
+      if (!cid) return;
+      handleSetConversationAlertMode(cid, mode);
+    },
+    [handleSetConversationAlertMode]
+  );
+  const handleSetActiveTimedMute = useCallback(
+    (durationHours: 1 | 8 | 24 | null) => {
+      const cid = selectedConversationIdRef.current;
+      if (!cid) return;
+      handleSetTimedMute(cid, durationHours);
+    },
+    [handleSetTimedMute]
   );
 
   if (booting) {
@@ -1829,21 +1903,10 @@ export function App() {
         unlocked={true}
         sidebarCollapsed={sidebarCollapsed}
         isWindowFocused={isWindowFocused}
-        unreadConversationCount={conversations.reduce((count, c) => {
-          if (archivedConversationIds.includes(c.id)) return count;
-          return isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
-            ? count + 1
-            : count;
-        }, 0)}
-        onToggleSidebar={() =>
-          setSidebarCollapsed((prev) => {
-            const next = !prev;
-            saveSidebarCollapsed(next);
-            return next;
-          })
-        }
-        onOpenSearch={() => setActiveModal("quick_switcher")}
-        onOpenBugReport={() => setActiveModal("bug_report")}
+        unreadConversationCount={titlebarUnreadConversationCount}
+        onToggleSidebar={handleToggleSidebar}
+        onOpenSearch={handleOpenQuickSwitcher}
+        onOpenBugReport={handleOpenBugReport}
       />
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
@@ -1865,9 +1928,6 @@ export function App() {
             contactRequests={contactRequests}
             conversations={conversations}
             selectedConversationId={selectedConversationId}
-            onlineUserIds={onlineUserIds}
-            presenceByUser={presenceByUser}
-            typingByConversation={typingByConv}
             mutedConversationIds={mutedConversationIds}
             pinnedConversationIds={pinnedConversationIds}
             manuallyUnreadConversationIds={manuallyUnreadConversationIds}
@@ -1918,8 +1978,6 @@ export function App() {
                 open={inspectorOpen}
                 conversation={activeConversation}
               currentUserId={user.id}
-              onlineUserIds={onlineUserIds}
-              presenceByUser={presenceByUser}
               messages={messages}
               pinnedMessages={pinnedMessages}
               use24Hour={use24Hour}
@@ -1933,67 +1991,17 @@ export function App() {
               onOpenGroupDrawer={handleOpenGroupDrawer}
               onOpenLightbox={setLightboxMessageId}
               onSharedMediaLoaded={setHydratedSharedMedia}
-              onSetDisappearingTimer={async (ttlSeconds) => {
-                const updated = await tauriClient.conversationSetDisappearingTimer(
-                  activeConversation.id,
-                  ttlSeconds
-                );
-                setConversations((prev) => mergeConversationUpdate(prev, updated));
-              }}
-              onSetBackground={async (imageFilePath) => {
-                const updated = await tauriClient.conversationSetBackground(
-                  activeConversation.id,
-                  imageFilePath
-                );
-                setConversations((prev) => mergeConversationUpdate(prev, updated));
-              }}
+              onSetDisappearingTimer={handleSetDisappearingTimer}
+              onSetBackground={handleSetBackground}
               quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
-              onChangeQuickSendEmoji={async (emoji) => {
-                const prefs = await tauriClient.conversationQuickEmojiSet(
-                  activeConversation.id,
-                  emoji
-                );
-                setQuickSendEmojis(prefs.quick_send_emojis);
-                setQuickReactionEmojis(prefs.quick_reaction_emojis);
-              }}
+              onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
               alertMode={
                 conversationAlertModes[activeConversation.id] ??
                 (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
               }
-              onChangeAlertMode={(mode) =>
-                handleSetConversationAlertMode(activeConversation.id, mode)
-              }
+              onChangeAlertMode={handleChangeActiveAlertMode}
               timedMute={timedMutes[activeConversation.id]}
-              onSetTimedMute={(durationHours) => {
-                if (!user || durationHours === null) return;
-                const curMode =
-                  conversationAlertModes[activeConversation.id] ??
-                  (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all");
-                const entry: TimedMuteDto = {
-                  muted_until: new Date(Date.now() + durationHours * 3600_000).toISOString(),
-                  previous_mode: curMode === "muted" ? "all" : curMode,
-                };
-                const nextTimed = { ...timedMutes, [activeConversation.id]: entry };
-                const nextModes = {
-                  ...conversationAlertModes,
-                  [activeConversation.id]: "muted" as const,
-                };
-                const nextMuted = Array.from(
-                  new Set([...mutedConversationIds, activeConversation.id])
-                );
-                setTimedMutes(nextTimed);
-                setConversationAlertModes(nextModes);
-                setMutedConversationIds(nextMuted);
-                saveConversationAlertModes(user.id, nextModes);
-                saveMutedConversationIds(user.id, nextMuted);
-                void tauriClient
-                  .preferencesUpdate({
-                    timedMutes: nextTimed,
-                    conversationAlertModes: nextModes,
-                    mutedConversationIds: nextMuted,
-                  })
-                  .catch(() => {});
-              }}
+              onSetTimedMute={handleSetActiveTimedMute}
               />
             </Suspense>
           ) : undefined
@@ -2085,8 +2093,6 @@ export function App() {
                 <ChatHeader
                   conversation={activeConversation}
                   currentUserId={user.id}
-                  onlineUserIds={onlineUserIds}
-                  presenceByUser={presenceByUser}
                   inspectorOpen={inspectorOpen}
                   pinnedCount={pinnedMessages.length}
                   searchOpen={searchOpen}
@@ -2103,10 +2109,7 @@ export function App() {
                     pinnedMessages={pinnedMessages}
                     contactNicknames={contactNicknames}
                     onJumpToMessage={scrollToMessage}
-                    onOpenAllPins={() => {
-                      setInspectorOpen(true);
-                      saveVaultInspectorOpen(true);
-                    }}
+                    onOpenAllPins={handleOpenAllPins}
                   />
                 )}
                 {searchOpen && (
@@ -2177,14 +2180,11 @@ export function App() {
                   )}
                   onAvatarClick={handleAvatarClick}
                 />
-                {activeTypingUsers.length > 0 && (
-                  <div className="min-h-6 shrink-0 flex items-center">
-                    <TypingIndicator
-                      typingUsers={activeTypingUsers}
-                      contactNicknames={contactNicknames}
-                    />
-                  </div>
-                )}
+                <ConversationTypingIndicator
+                  conversationId={activeConversation.id}
+                  currentUserId={user.id}
+                  contactNicknames={contactNicknames}
+                />
                 <MessageComposer
                   key={`composer-${activeConversation.id}`}
                   conversationId={activeConversation.id}
@@ -2202,23 +2202,14 @@ export function App() {
                   contactNicknames={contactNicknames}
                   generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
                   onOpenPollCreator={
-                    activeConversation.is_group
-                      ? () => setActiveModal("poll_create")
-                      : undefined
+                    activeConversation.is_group ? handleOpenPollCreator : undefined
                   }
                   onEditLastMessage={handleEditLastMessage}
                   onDraftChange={handleDraftChangeForActive}
                   replyingTo={replyingTo}
                   replyQuoteText={replyQuoteText}
                   quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
-                  onChangeQuickSendEmoji={async (emoji) => {
-                    const prefs = await tauriClient.conversationQuickEmojiSet(
-                      activeConversation.id,
-                      emoji
-                    );
-                    setQuickSendEmojis(prefs.quick_send_emojis);
-                    setQuickReactionEmojis(prefs.quick_reaction_emojis);
-                  }}
+                  onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
                   onCancelReply={handleCancelReply}
                   onSend={handleSendMessage}
                   onTypingChange={handleTypingChangeForActive}
