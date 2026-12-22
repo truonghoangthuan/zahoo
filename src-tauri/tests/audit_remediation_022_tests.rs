@@ -13,9 +13,10 @@ use private_talk_lib::commands::conversations::{
 use private_talk_lib::commands::messages::search::search_messages_core;
 use private_talk_lib::commands::messages::{
     aggregate_poll_rows, extract_first_http_url, fetch_and_decrypt_single_message_with_digest,
-    is_forbidden_ip, message_edit_core, message_mark_seen_core, message_remove_batch_core,
-    message_remove_core, message_send_core, message_send_with_preview_core,
-    parse_html_link_preview, to_link_preview_dto, PastedAttachmentInput,
+    is_forbidden_ip, message_edit_core, message_list_core, message_mark_seen_core,
+    message_remove_batch_core, message_remove_core, message_send_core,
+    message_send_with_preview_core, parse_html_link_preview, to_link_preview_dto,
+    PastedAttachmentInput,
 };
 use private_talk_lib::commands::outbox::{
     outbox_enqueue_batch_core, outbox_enqueue_full_core, outbox_flush_headless, outbox_retry_core,
@@ -26,21 +27,22 @@ use private_talk_lib::commands::{
     OutboxBatchItemInput, PreferencesUpdatePatch,
 };
 use private_talk_lib::crypto::aead::{
-    decrypt_media_attachment, encrypt_and_sign_poll_vote, encrypt_media_attachment,
-    sign_poll_close, AttachmentMetadata, DecryptionStatus, EncryptedPollVoteEnvelope,
-    PollDefinitionEnvelope,
+    decrypt_media_attachment, encrypt_and_sign_message, encrypt_and_sign_poll_vote,
+    encrypt_media_attachment, sign_poll_close, AttachmentMetadata, DecryptionStatus,
+    EncryptedMessageEnvelope, EncryptedPollVoteEnvelope, PollDefinitionEnvelope,
 };
 use private_talk_lib::crypto::keys::IdentityKeyPair;
 use private_talk_lib::platform::clipboard::{
     generate_image_thumbnail_data_url, validate_wic_dimensions,
 };
 use private_talk_lib::platform::dpapi::{
-    AvailabilityStatus, DpapiProtectedSession, LocalReadWatermark, OutboxStatus,
+    epoch_cache_key, AvailabilityStatus, DpapiProtectedSession, LocalReadWatermark, OutboxStatus,
 };
 use private_talk_lib::state::media_cache::{MediaDescriptor, StagedPasteEntry};
 use private_talk_lib::state::search_index::SearchIndex;
+use private_talk_lib::state::ConversationMeta;
 use private_talk_lib::supabase::{
-    PollClosureRow, PollVoteRow, ProfileRow, SupabaseClient, SupabaseConfig,
+    PollClosureRow, PollVoteRow, ProfileRow, SupabaseClient, SupabaseConfig, SupabaseError,
 };
 use private_talk_lib::updater::{HttpUpdateFeedTransport, UpdateFeedTransport};
 use tempfile::tempdir;
@@ -1667,4 +1669,448 @@ async fn outbox_enqueue_rejects_duplicate_and_concurrent_staged_paste_and_releas
     .await
     .expect("pdf retry succeeds after validation error released reservation");
     assert!(state.staged_paste_cache.get(pdf_pid).is_none());
+}
+
+#[tokio::test]
+async fn hydrate_conversation_for_search_masks_spoiler_text_and_urls() {
+    let (_dir, state, cid, cid_str) = setup_note_to_self("alice_search_spoiler_022").await;
+
+    message_send_with_preview_core(
+        &state,
+        &cid_str,
+        Some("visible ||spoilersecret https://hidden-spoiler.example/x||".into()),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("send spoiler message");
+
+    state.search_index.clear();
+    let hidden = search_messages_core(&state, "spoilersecret", Some(&cid_str), 10)
+        .await
+        .expect("search spoilersecret");
+    assert_eq!(hidden.total_matches, 0);
+
+    let visible = search_messages_core(&state, "visible", Some(&cid_str), 10)
+        .await
+        .expect("search visible");
+    assert_eq!(visible.total_matches, 1);
+    assert!(state.search_index.list_shared_items(cid).links.is_empty());
+}
+
+#[tokio::test]
+async fn page_hydration_evicts_caches_and_search_for_removed_expired_and_failed_messages() {
+    let (_dir, state, cid, cid_str) = setup_note_to_self("alice_page_evict_022").await;
+    let sess = state.active_session().expect("session");
+    let epoch_key = *sess
+        .cached_epoch_keys
+        .get(&epoch_cache_key(cid, 1))
+        .expect("epoch 1 key");
+    let ed_priv = sess.ed25519_private_key;
+
+    let other_cid = Uuid::new_v4();
+    let other_mid = Uuid::new_v4();
+    {
+        let mut store = state.supabase.local_store.lock().expect("store");
+        store.messages.push(private_talk_lib::supabase::MessageRow {
+            id: other_mid,
+            conversation_id: other_cid,
+            sender_id: sess.user_id,
+            epoch: 1,
+            nonce: None,
+            ciphertext: None,
+            signature: None,
+            media_object_path: None,
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            expires_at: None,
+            created_at: Utc::now(),
+        });
+    }
+
+    let send_seeded = |token: &'static str| {
+        let state = &state;
+        let cid_str = &cid_str;
+        async move {
+            let dto = message_send_core(state, cid_str, Some(token.into()), None, None, None)
+                .await
+                .expect("send msg");
+            let mid = Uuid::parse_str(&dto.id).expect("mid uuid");
+            seed_media_caches(state, cid, mid);
+            (mid, token)
+        }
+    };
+
+    let (m_removed, t_removed) = send_seeded("page-evict-removed").await;
+    let (m_tampered, t_tampered) = send_seeded("page-evict-tampered").await;
+    let (m_self_ref, t_self_ref) = send_seeded("page-evict-selfref").await;
+    let (m_cross_conv, t_cross_conv) = send_seeded("page-evict-crossconv").await;
+    let (m_bad_path, t_bad_path) = send_seeded("page-evict-badpath").await;
+    let (m_dm_poll, t_dm_poll) = send_seeded("page-evict-dmpoll").await;
+
+    let reencrypt = |row: &mut private_talk_lib::supabase::MessageRow, env: EncryptedMessageEnvelope| {
+        let enc = encrypt_and_sign_message(cid, row.id, 1, &epoch_key, &ed_priv, &env)
+            .expect("reencrypt");
+        row.nonce = Some(enc.nonce.to_vec());
+        row.ciphertext = Some(enc.ciphertext);
+        row.signature = Some(enc.signature.to_vec());
+    };
+
+    {
+        let mut store = state.supabase.local_store.lock().expect("store");
+        for row in &mut store.messages {
+            if row.id == m_removed {
+                row.is_removed = true;
+                row.removed_at = Some(Utc::now());
+            } else if row.id == m_tampered {
+                row.ciphertext.as_mut().expect("ct")[0] ^= 0xff;
+            } else if row.id == m_self_ref {
+                reencrypt(
+                    row,
+                    EncryptedMessageEnvelope {
+                        text: Some(t_self_ref.into()),
+                        attachment: None,
+                        reply_to_message_id: Some(m_self_ref),
+                        reply_quote_text: None,
+                        reply_to_expires_at: None,
+                        is_forwarded: false,
+                        poll: None,
+                        link_preview: None,
+                        expires_at: None,
+                        system_notice: None,
+                    },
+                );
+            } else if row.id == m_cross_conv {
+                reencrypt(
+                    row,
+                    EncryptedMessageEnvelope {
+                        text: Some(t_cross_conv.into()),
+                        attachment: None,
+                        reply_to_message_id: Some(other_mid),
+                        reply_quote_text: None,
+                        reply_to_expires_at: None,
+                        is_forwarded: false,
+                        poll: None,
+                        link_preview: None,
+                        expires_at: None,
+                        system_notice: None,
+                    },
+                );
+            } else if row.id == m_bad_path {
+                row.media_object_path = Some("other-conv/wrong.enc".into());
+                reencrypt(
+                    row,
+                    EncryptedMessageEnvelope {
+                        text: Some(t_bad_path.into()),
+                        attachment: Some(AttachmentMetadata {
+                            mime_type: "image/png".into(),
+                            file_name: "x.png".into(),
+                            size_bytes: 3,
+                            media_nonce: "AAAAAAAAAAAAAAAA".into(),
+                            media_sha256: "00".repeat(32),
+                            is_spoiler: false,
+                            width: Some(1),
+                            height: Some(1),
+                        }),
+                        reply_to_message_id: None,
+                        reply_quote_text: None,
+                        reply_to_expires_at: None,
+                        is_forwarded: false,
+                        poll: None,
+                        link_preview: None,
+                        expires_at: None,
+                        system_notice: None,
+                    },
+                );
+            } else if row.id == m_dm_poll {
+                reencrypt(
+                    row,
+                    EncryptedMessageEnvelope {
+                        text: Some(t_dm_poll.into()),
+                        attachment: None,
+                        reply_to_message_id: None,
+                        reply_quote_text: None,
+                        reply_to_expires_at: None,
+                        is_forwarded: false,
+                        poll: Some(PollDefinitionEnvelope {
+                            question: "Illegal DM poll?".into(),
+                            options: vec!["A".into(), "B".into()],
+                            allow_multiple: false,
+                        }),
+                        link_preview: None,
+                        expires_at: None,
+                        system_notice: None,
+                    },
+                );
+            }
+        }
+    }
+
+    let page = message_list_core(&state, &cid_str, 50, None, None)
+        .await
+        .expect("page hydrate");
+    let status_by_id: HashMap<String, DecryptionStatus> = page
+        .into_iter()
+        .map(|m| (m.id, m.status))
+        .collect();
+
+    assert_eq!(status_by_id.get(&m_removed.to_string()), Some(&DecryptionStatus::Removed));
+    for (mid, token, expected) in [
+        (m_removed, t_removed, DecryptionStatus::Removed),
+        (m_tampered, t_tampered, DecryptionStatus::VerificationFailed),
+        (m_self_ref, t_self_ref, DecryptionStatus::VerificationFailed),
+        (m_cross_conv, t_cross_conv, DecryptionStatus::VerificationFailed),
+        (m_bad_path, t_bad_path, DecryptionStatus::VerificationFailed),
+        (m_dm_poll, t_dm_poll, DecryptionStatus::VerificationFailed),
+    ] {
+        assert_eq!(status_by_id.get(&mid.to_string()), Some(&expected));
+        assert!(state.media_cache.get(cid, mid).is_none());
+        assert!(state.media_descriptor_cache.get(cid, mid).is_none());
+        assert_eq!(state.search_index.search(token, Some(cid), 10).1, 0);
+    }
+
+    // Expired branch via page hydration using loopback mock HTTP server.
+    let exp_dir = tempdir().expect("exp page tempdir");
+    let exp_cid = Uuid::new_v4();
+    let exp_mid = Uuid::new_v4();
+    let exp_uid = Uuid::new_v4();
+    let exp_keys = IdentityKeyPair::generate();
+    let expired_at = (Utc::now() - Duration::seconds(5)).to_rfc3339();
+    let created_at = (Utc::now() - Duration::seconds(60)).to_rfc3339();
+    let exp_body = format!(
+        r#"[{{"id":"{exp_mid}","conversation_id":"{exp_cid}","sender_id":"{exp_uid}","epoch":1,"nonce":null,"ciphertext":null,"signature":null,"media_object_path":null,"is_edited":false,"edited_at":null,"is_removed":false,"removed_at":null,"expires_at":"{expired_at}","created_at":"{created_at}"}}]"#
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind page mock");
+    let addr = listener.local_addr().expect("page mock addr");
+    let exp_body_clone = exp_body.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let Ok(n) = sock.read(&mut buf).await else {
+                continue;
+            };
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body = if req.starts_with("GET /rest/v1/messages?") {
+                exp_body_clone.as_str()
+            } else {
+                "[]"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let exp_supabase = SupabaseClient::new(Some(SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "anon".into(),
+    }));
+    let exp_state = AppState::new_for_test(exp_dir.path().join("exp-page.dpapi"), exp_supabase);
+    *exp_state.session.lock().expect("exp session") = Some(DpapiProtectedSession {
+        user_id: exp_uid,
+        username: "alice_exp_page".into(),
+        display_name: "Alice".into(),
+        avatar_path: None,
+        supabase_access_token: make_test_jwt((Utc::now() + Duration::hours(1)).timestamp()),
+        supabase_refresh_token: "refresh".into(),
+        x25519_private_key: exp_keys.x25519_private,
+        ed25519_private_key: exp_keys.ed25519_private,
+        cached_epoch_keys: HashMap::new(),
+        is_locked: false,
+        wrapped_priv_keys: None,
+        kdf_salt: None,
+        muted_conversation_ids: Vec::new(),
+        conversation_alert_modes: HashMap::new(),
+        outbox: Vec::new(),
+        my_availability: AvailabilityStatus::Available,
+        my_status_note: None,
+        my_status_expires_at: None,
+        saved_bookmarks: Vec::new(),
+        archived_conversation_ids: Vec::new(),
+        timed_mutes: HashMap::new(),
+        local_read_watermarks: HashMap::new(),
+        contact_nicknames: HashMap::new(),
+        quick_send_emojis: HashMap::new(),
+        quick_reaction_emojis: Vec::new(),
+        phone_drop_pairing: None,
+    });
+    exp_state.conversation_summary_cache.insert_meta(
+        exp_cid,
+        ConversationMeta {
+            is_group: false,
+            is_self_note: true,
+            host_id: None,
+            member_ids: vec![exp_uid],
+            updated_at: Utc::now(),
+        },
+    );
+    exp_state.profile_cache.insert(ProfileRow {
+        id: exp_uid,
+        username: "alice_exp_page".into(),
+        display_name: "Alice".into(),
+        avatar_path: None,
+        public_enc_key: exp_keys.x25519_public.to_vec(),
+        public_sign_key: exp_keys.ed25519_public.to_vec(),
+        share_last_active: true,
+        last_active_at: None,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    });
+    exp_state.search_index.upsert_dto(&MessageDto {
+        id: exp_mid.to_string(),
+        conversation_id: exp_cid.to_string(),
+        sender_id: exp_uid.to_string(),
+        sender_username: "alice_exp_page".into(),
+        sender_display_name: "Alice".into(),
+        sender_avatar_url: None,
+        epoch: 1,
+        status: DecryptionStatus::Verified,
+        text: Some("page-evict-expired".into()),
+        attachment: None,
+        reply_to: None,
+        is_forwarded: false,
+        is_pinned: false,
+        pinned_at: None,
+        pinned_by_display_name: None,
+        is_edited: false,
+        edited_at: None,
+        is_removed: false,
+        removed_at: None,
+        created_at: Utc::now(),
+        seen_by: Vec::new(),
+        reactions: Vec::new(),
+        poll: None,
+        link_preview: None,
+        expires_at: None,
+        system_notice: None,
+    });
+    seed_media_caches(&exp_state, exp_cid, exp_mid);
+
+    let exp_page = message_list_core(&exp_state, &exp_cid.to_string(), 50, None, None)
+        .await
+        .expect("expired page hydrate");
+    server.abort();
+    assert_eq!(exp_page.len(), 1);
+    assert_eq!(exp_page[0].status, DecryptionStatus::Expired);
+    assert!(exp_state.media_cache.get(exp_cid, exp_mid).is_none());
+    assert!(exp_state.media_descriptor_cache.get(exp_cid, exp_mid).is_none());
+    assert_eq!(exp_state.search_index.search("page-evict-expired", Some(exp_cid), 10).1, 0);
+}
+
+#[tokio::test]
+async fn disk_image_send_and_outbox_reject_magic_byte_mismatch() {
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let (dir, state, _cid, cid_str) = setup_note_to_self("alice_disk_magic_022").await;
+    let spoof_path = dir.path().join("spoof.png");
+    std::fs::write(&spoof_path, b"not actually a png").expect("write spoof");
+    let spoof_str = spoof_path.to_string_lossy().to_string();
+
+    let send_err = message_send_core(&state, &cid_str, None, Some(spoof_str.clone()), None, None)
+        .await
+        .expect_err("spoofed disk png send must fail");
+    assert_eq!(send_err.code, "UNSUPPORTED_MEDIA");
+
+    let outbox_err = outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        Some(spoof_str),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect_err("spoofed disk png outbox enqueue must fail");
+    assert_eq!(outbox_err.code, "UNSUPPORTED_MEDIA");
+
+    let tiny_png = B64
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .expect("decode tiny png");
+    let real_path = dir.path().join("real.png");
+    std::fs::write(&real_path, &tiny_png).expect("write real png");
+    let real_str = real_path.to_string_lossy().to_string();
+
+    outbox_enqueue_full_core(
+        &state,
+        &cid_str,
+        None,
+        Some(real_str.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+    )
+    .await
+    .expect("valid disk png outbox enqueue succeeds");
+    message_send_core(&state, &cid_str, None, Some(real_str), None, None)
+        .await
+        .expect("valid disk png send succeeds");
+}
+
+#[tokio::test]
+async fn local_rpc_remove_sent_message_rejects_already_removed_and_non_member() {
+    let (_dir, state, cid, cid_str) = setup_note_to_self("alice_rm_parity_022").await;
+    let sess = state.active_session().expect("session");
+
+    let m1 = message_send_core(&state, &cid_str, Some("rm1".into()), None, None, None)
+        .await
+        .expect("send m1");
+    let m1_id = Uuid::parse_str(&m1.id).expect("m1 uuid");
+
+    let outsider = Uuid::new_v4();
+    let err = state
+        .supabase
+        .rpc_remove_sent_message(&sess.supabase_access_token, outsider, m1_id)
+        .await
+        .expect_err("outsider cannot remove");
+    assert!(matches!(err, SupabaseError::Forbidden("cannot remove message")));
+
+    state
+        .supabase
+        .rpc_remove_sent_message(&sess.supabase_access_token, sess.user_id, m1_id)
+        .await
+        .expect("first remove succeeds");
+    let err = state
+        .supabase
+        .rpc_remove_sent_message(&sess.supabase_access_token, sess.user_id, m1_id)
+        .await
+        .expect_err("second remove must fail");
+    assert!(matches!(err, SupabaseError::Forbidden("cannot remove message")));
+
+    let m2 = message_send_core(&state, &cid_str, Some("rm2".into()), None, None, None)
+        .await
+        .expect("send m2");
+    let m2_id = Uuid::parse_str(&m2.id).expect("m2 uuid");
+    state
+        .supabase
+        .local_store
+        .lock()
+        .expect("store")
+        .members
+        .retain(|cm| !(cm.conversation_id == cid && cm.user_id == sess.user_id));
+
+    let err = state
+        .supabase
+        .rpc_remove_sent_message(&sess.supabase_access_token, sess.user_id, m2_id)
+        .await
+        .expect_err("removed member cannot remove own message");
+    assert!(matches!(err, SupabaseError::Forbidden("cannot remove message")));
 }

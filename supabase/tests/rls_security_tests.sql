@@ -1094,6 +1094,20 @@ BEGIN
         RAISE EXCEPTION '020 FAILED: expected unread_count = 2 strictly after watermark, got %', unread_val;
     END IF;
 
+    BEGIN
+        PERFORM * FROM public.count_unread_after_watermarks(
+            (
+                SELECT jsonb_object_agg(
+                    gen_random_uuid()::text,
+                    jsonb_build_object('created_at', wm_ts_text, 'message_id', wm_id::text)
+                )
+                FROM generate_series(1, 501)
+            )
+        );
+        RAISE EXCEPTION '020 FAILED: count_unread_after_watermarks accepted 501 entries';
+    EXCEPTION WHEN SQLSTATE '22023' THEN
+    END;
+
     RESET ROLE;
 END;
 $$;

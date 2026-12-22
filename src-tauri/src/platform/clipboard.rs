@@ -307,9 +307,7 @@ pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<
             let mut width = 0u32;
             let mut height = 0u32;
             frame.GetSize(&mut width, &mut height).ok()?;
-            if width == 0 || height == 0 {
-                return None;
-            }
+            validate_wic_dimensions(width, height).ok()?;
 
             let (tw, th) = if width <= max_edge && height <= max_edge {
                 (width, height)
@@ -357,10 +355,10 @@ pub fn generate_image_thumbnail_data_url(bytes: &[u8], max_edge: u32) -> Option<
             out_stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
             let out_hmem = GetHGlobalFromStream(&out_stream).ok()?;
             let alloc_len = GlobalSize(out_hmem);
-            let out_len = stream_len.min(alloc_len);
-            if out_len == 0 {
+            if stream_len == 0 || stream_len > alloc_len {
                 return None;
             }
+            let out_len = stream_len;
             let out_ptr = GlobalLock(out_hmem);
             if out_ptr.is_null() {
                 return None;

@@ -1073,6 +1073,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         if row.is_removed {
             state.media_cache.remove(row.conversation_id, row.id);
             state.media_descriptor_cache.remove(row.conversation_id, row.id);
+            state.search_index.remove_message(row.conversation_id, row.id);
             out.push(MessageDto {
                 id: row.id.to_string(),
                 conversation_id: row.conversation_id.to_string(),
@@ -1107,6 +1108,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         if super::is_message_expired(row.expires_at, now) {
             state.media_cache.remove(row.conversation_id, row.id);
             state.media_descriptor_cache.remove(row.conversation_id, row.id);
+            state.search_index.remove_message(row.conversation_id, row.id);
             out.push(empty_status_message_dto(
                 row,
                 DecryptionStatus::Expired,
@@ -1119,6 +1121,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         }
 
         if self_ref_failed {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,
@@ -1130,6 +1133,7 @@ pub(super) async fn hydrate_messages_with_wave2(
         }
 
         let Some(envelope) = maybe_env else {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,
@@ -1195,6 +1199,7 @@ pub(super) async fn hydrate_messages_with_wave2(
                 }))
             || (!conv_is_group && envelope.poll.is_some())
         {
+            evict_failed_message_caches(state, &row);
             out.push(failed_message_dto(
                 row,
                 sender_username,

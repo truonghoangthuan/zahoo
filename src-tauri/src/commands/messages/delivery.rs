@@ -304,6 +304,14 @@ pub(crate) async fn message_send_full_core(
                         "Attachment exceeds the 50 MB limit.",
                     ));
                 }
+                if crate::crypto::aead::is_chat_background_mime(mime_type)
+                    && crate::crypto::aead::detect_image_mime(&raw_bytes) != Some(mime_type)
+                {
+                    return Err(AppError::new(
+                        "UNSUPPORTED_MEDIA",
+                        "Image file bytes do not match file extension.",
+                    ));
+                }
                 let enc_media =
                     encrypt_media_attachment(cid, msg_id, active_epoch, &epoch_key, &raw_bytes)
                         .map_err(|_| AppError::new("CRYPTO_ERROR", "Media encryption failed"))?;

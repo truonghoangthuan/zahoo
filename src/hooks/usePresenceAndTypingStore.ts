@@ -255,6 +255,14 @@ export function createPresenceAndTypingStore(): PresenceAndTypingStore {
       if (cachedVal === null) continue;
       if (!Object.prototype.hasOwnProperty.call(serverLastActive, key)) continue;
       const serverVal = serverLastActive[key];
+      if (serverVal === null) {
+        if (!next) {
+          next = { ...lastActiveByUser };
+        }
+        delete next[key];
+        changed = true;
+        continue;
+      }
       if (typeof serverVal !== "string") continue;
       if (isTimestampEqualOrNewer(serverVal, cachedVal)) {
         if (!next) {

@@ -245,9 +245,12 @@ async fn prepare_outbox_item<'a>(
                 let header =
                     if is_image && meta.len() > 0 && meta.len() as usize <= MAX_OUTBOX_ATTACHMENT_BYTES {
                         let mut buf = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
-                        if let Ok(file) = fs::File::open(&path_buf) {
-                            let _ = file.take(64 * 1024).read_to_end(&mut buf);
-                        }
+                        let file = fs::File::open(&path_buf).map_err(|_| {
+                            AppError::new("IO_ERROR", "Unable to read attachment file.")
+                        })?;
+                        file.take(64 * 1024).read_to_end(&mut buf).map_err(|_| {
+                            AppError::new("IO_ERROR", "Unable to read attachment file.")
+                        })?;
                         Some(buf)
                     } else {
                         None
@@ -270,6 +273,14 @@ async fn prepare_outbox_item<'a>(
             ));
         }
         if let Some(bytes) = header_bytes {
+            if crate::crypto::aead::is_chat_background_mime(&mime)
+                && crate::crypto::aead::detect_image_mime(&bytes) != Some(mime.as_str())
+            {
+                return Err(AppError::new(
+                    "UNSUPPORTED_MEDIA",
+                    "Image file bytes do not match file extension.",
+                ));
+            }
             if let Some((w, h)) = crate::commands::messages::extract_image_dimensions(&bytes) {
                 attachment_width = Some(w);
                 attachment_height = Some(h);

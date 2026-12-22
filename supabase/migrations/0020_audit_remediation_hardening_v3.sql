@@ -463,6 +463,7 @@ DECLARE
     caller_id uuid := auth.uid();
     wm_key text;
     wm_val jsonb;
+    wm_count integer := 0;
 BEGIN
     IF caller_id IS NULL THEN
         RAISE EXCEPTION 'NOT_AUTHENTICATED' USING ERRCODE = '28000';
@@ -474,6 +475,10 @@ BEGIN
 
     FOR wm_key, wm_val IN SELECT e.key, e.value FROM jsonb_each(p_watermarks) AS e
     LOOP
+        wm_count := wm_count + 1;
+        IF wm_count > 500 THEN
+            RAISE EXCEPTION 'INVALID_WATERMARKS' USING ERRCODE = '22023';
+        END IF;
         IF wm_key !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            OR jsonb_typeof(wm_val) IS DISTINCT FROM 'object'
            OR jsonb_typeof(wm_val->'created_at') IS DISTINCT FROM 'string'

@@ -487,14 +487,21 @@ impl SupabaseClient {
         }
 
         let mut store = self.local_store.lock().expect("local store lock");
-        let msg = store
-            .messages
-            .iter_mut()
-            .find(|m| m.id == message_id)
-            .ok_or(SupabaseError::NotFound("message"))?;
-        if msg.sender_id != caller_id {
-            return Err(SupabaseError::Forbidden("cannot remove another user's message"));
+        let Some(pos) = store.messages.iter().position(|m| m.id == message_id) else {
+            return Err(SupabaseError::NotFound("message"));
+        };
+        let (conv_id, sender_id, is_removed) = {
+            let m = &store.messages[pos];
+            (m.conversation_id, m.sender_id, m.is_removed)
+        };
+        let is_member = store
+            .members
+            .iter()
+            .any(|cm| cm.conversation_id == conv_id && cm.user_id == caller_id);
+        if sender_id != caller_id || is_removed || !is_member {
+            return Err(SupabaseError::Forbidden("cannot remove message"));
         }
+        let msg = &mut store.messages[pos];
         let old_path = msg.media_object_path.take();
         msg.ciphertext = None;
         msg.nonce = None;

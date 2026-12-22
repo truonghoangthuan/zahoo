@@ -763,20 +763,29 @@ export function App() {
       tauriClient.conversationList(),
     ]);
     if (sessionEpochRef.current !== epoch) return;
-    const serverLastActive: Record<string, string> = {};
-    const recordServerLastActive = (userId: string, value: string | null | undefined) => {
-      if (typeof value !== "string") return;
-      const existing = serverLastActive[userId];
-      serverLastActive[userId] = existing
-        ? resolveEffectiveLastActive(userId, {}, existing, value) ?? value
-        : value;
+    const serverLastActive: Record<string, string | null> = {};
+    const recordServerLastActive = (
+      userId: string,
+      isOnline: boolean,
+      value: string | null | undefined
+    ) => {
+      if (typeof value === "string") {
+        const existing = serverLastActive[userId];
+        if (existing === null) return;
+        serverLastActive[userId] =
+          typeof existing === "string"
+            ? resolveEffectiveLastActive(userId, {}, existing, value) ?? value
+            : value;
+      } else if (!isOnline && value === null) {
+        serverLastActive[userId] = null;
+      }
     };
     for (const c of cList) {
-      recordServerLastActive(c.id, c.last_active_at);
+      recordServerLastActive(c.id, c.is_online, c.last_active_at);
     }
     for (const conv of convList) {
       for (const m of conv.members) {
-        recordServerLastActive(m.user_id, m.last_active_at);
+        recordServerLastActive(m.user_id, m.is_online, m.last_active_at);
       }
     }
     reconcileLastActiveSnapshot(serverLastActive);
@@ -1371,9 +1380,13 @@ export function App() {
           (c) => c.id === conversation_id && (c.unread_count > 0 || c.latest_preview !== null)
         )
       ) {
+        const epoch = sessionEpochRef.current;
         void tauriClient
           .conversationList()
-          .then(setConversations)
+          .then((list) => {
+            if (sessionEpochRef.current !== epoch) return;
+            setConversations(list);
+          })
           .catch(() => {});
       }
     },

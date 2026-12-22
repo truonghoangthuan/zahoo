@@ -939,6 +939,73 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
     }
   });
 
+  it("drops late conversation_list response from onMessagesExpired after session lock", async () => {
+    let deferConvs = false;
+    let resolveExpiredConvs: ((v: unknown) => void) | undefined;
+    const harness = await mountAppHarness({
+      invokeImpl: (cmd) => {
+        if (cmd === "auth_restore_session") return baseUnlockedRestore;
+        if (cmd === "preferences_get") return basePrefs;
+        if (cmd === "contact_list") return [];
+        if (cmd === "contact_list_requests") return { incoming: [], outgoing: [], blocked: [] };
+        if (cmd === "conversation_list") {
+          if (!deferConvs) return [sampleConv];
+          return new Promise((r) => {
+            resolveExpiredConvs = r;
+          });
+        }
+        if (cmd === "phone_drop_status") return { paired: false, channel_id: null, drop_base_url: null, created_at: null };
+        if (cmd === "bookmark_list") return [];
+        if (cmd === "outbox_list") return [];
+        if (cmd.includes("update")) return { phase: "idle", current_version: "1.0.1", latest_version: null, release_notes: null, published_at: null, progress_percent: null, downloaded_bytes: null, total_bytes: null, error_code: null, error_message: null };
+        return null;
+      },
+    });
+    try {
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+      harness.flushEffects();
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+      harness.flushEffects();
+
+      const expiredListeners = harness.eventListeners.get("realtime:messages_expired") ?? [];
+      const lockListeners = harness.eventListeners.get("session:locked") ?? [];
+      expect(expiredListeners.length).toBeGreaterThan(0);
+      expect(lockListeners.length).toBeGreaterThan(0);
+
+      deferConvs = true;
+      expiredListeners.forEach((cb) =>
+        cb({ payload: { conversation_id: "c1", message_ids: ["m1"] } })
+      );
+      expect(resolveExpiredConvs).toBeTypeOf("function");
+
+      lockListeners.forEach((cb) =>
+        cb({
+          payload: {
+            ...baseUnlockedRestore,
+            status: "locked",
+            profile: null,
+            locked_username: "alice",
+            locked_display_name: "Alice",
+          },
+        })
+      );
+      harness.render();
+      harness.flushEffects();
+
+      resolveExpiredConvs!([{ ...sampleConv, latest_preview: "Stale Expired Preview" }]);
+      await new Promise((r) => setTimeout(r, 10));
+      harness.render();
+
+      expect(JSON.stringify(harness.states)).not.toContain("Stale Expired Preview");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it("VaultInspector timed-mute clear invokes preferencesUpdate clearing timedMutes", async () => {
     const prefsCalls: Array<Record<string, unknown> | undefined> = [];
     const harness = await mountAppHarness({
@@ -1229,6 +1296,12 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       expect(store.getLastActiveByUser()).toEqual({ u2: t3 });
       expect(resolveEffectiveLastActive("u2", store.getLastActiveByUser(), t2, t2)).toBe(t3);
 
+      // 5b. undefined keeps cached value; explicit offline null deletes non-null cached entry.
+      store.reconcileLastActiveSnapshot({ u2: undefined });
+      expect(store.getLastActiveByUser()).toEqual({ u2: t3 });
+      store.reconcileLastActiveSnapshot({ u2: null });
+      expect(store.getLastActiveByUser()).toEqual({});
+
       // 6. ChatHeader renders newer presence_by_user timestamp over stale T1, and hides timestamp on explicit null.
       const baseDm = {
         id: "dm-1",
@@ -1321,8 +1394,9 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       defaultPresenceAndTypingStore.resetPresenceAndTyping();
     }
 
-    // 7. End-to-end App refreshContactsAndConversations reconciles stale T1 -> T2 and preserves explicit null.
-    let currentContactLastActive = t1;
+    // 7. End-to-end App refreshContactsAndConversations reconciles stale T1 -> T2, clears on offline null, keeps on online null, and preserves explicit null.
+    let currentContactLastActive: string | null = t1;
+    let currentContactOnline = false;
     const harness = await mountAppHarness({
       invokeImpl: (cmd) => {
         if (cmd === "auth_restore_session") return baseUnlockedRestore;
@@ -1334,8 +1408,8 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
               username: "bob",
               display_name: "Bob",
               avatar_url: null,
-              is_online: false,
-              availability: "offline",
+              is_online: currentContactOnline,
+              availability: currentContactOnline ? "available" : "offline",
               status_note: null,
               last_active_at: currentContactLastActive,
             },
@@ -1397,6 +1471,30 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       contactAddedListeners.forEach((cb) => cb({ payload: {} }));
       await new Promise((r) => setTimeout(r, 10));
       expect(appStore.getLastActiveByUser()).toEqual({ u2: null });
+
+      // Online peer returning last_active_at: null must not clear a cached non-null entry.
+      presenceListeners.forEach((cb) =>
+        cb({
+          payload: {
+            online_user_ids: ["u2"],
+            presence_by_user: {},
+            last_active_by_user: { u2: t1 },
+          },
+        })
+      );
+      expect(appStore.getLastActiveByUser()).toEqual({ u2: t1 });
+      currentContactOnline = true;
+      currentContactLastActive = null;
+      contactAddedListeners.forEach((cb) => cb({ payload: {} }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(appStore.getLastActiveByUser()).toEqual({ u2: t1 });
+
+      // Offline peer returning last_active_at: null must clear the cached non-null entry.
+      currentContactOnline = false;
+      currentContactLastActive = null;
+      contactAddedListeners.forEach((cb) => cb({ payload: {} }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(appStore.getLastActiveByUser()).toEqual({});
     } finally {
       appStore.resetPresenceAndTyping();
       harness.cleanup();

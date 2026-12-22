@@ -73,7 +73,7 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 
 | Bucket ID | Public | Max File Size | Allowed Content Types | Encryption Policy |
 |-----------|--------|---------------|-----------------------|-------------------|
-| `avatars` | `false` (Authenticated RLS) | `5 MB` | `image/png`, `image/jpeg`, `image/webp` | Authenticated upload by `<user_id>/*`; readable by authenticated users |
+| `avatars` | `false` (Authenticated RLS) | `5 MB` | `image/png`, `image/jpeg`, `image/webp` | Authenticated upload and `DELETE` (`avatars_delete_own`) by `<user_id>/*`; readable by authenticated users |
 | `chat-media` | `false` (Conversation Member RLS) | `50 MB` | `application/octet-stream` (encrypted blob) | **Mandatory client-side `ChaCha20-Poly1305` ciphertext before upload**. Path format: `<conversation_id>/<message_id>.enc` |
 
 ---
@@ -165,4 +165,4 @@ Subscribed by the Rust Realtime manager upon login:
     - Adds `avatars_delete_own` `DELETE` policy on `storage.objects` (`bucket_id = 'avatars'` and `auth.uid()::text = (storage.foldername(name))[1]`, `TO authenticated`).
     - Adds `pinned_messages_update_member` (`FOR UPDATE`) and `NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` guards to `pinned_messages` `INSERT`/`UPDATE`/`DELETE` policies so `INSERT ... ON CONFLICT DO UPDATE` re-pins work for active non-blocked members and fail when a direct peer is blocked.
     - Updates `send_contact_request`, `fetch_recovery_backup`, and `complete_account_recovery` to compare `p.username = btrim(COALESCE(..., ''))::citext` directly (preserving case-insensitive `citext` equality and index usage without implicit `citext -> text` fallback).
-    - Adds `public.count_unread_after_watermarks(p_watermarks jsonb)` (`SECURITY DEFINER`, `authenticated` only) returning exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.
+    - Adds `public.count_unread_after_watermarks(p_watermarks jsonb)` (`SECURITY DEFINER`, `authenticated` only) rejecting payloads with more than `500` entries (`INVALID_WATERMARKS`, `22023`) and returning exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.
