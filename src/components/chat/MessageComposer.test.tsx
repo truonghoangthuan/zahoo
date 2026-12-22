@@ -673,6 +673,7 @@ it("closes mention and emoji-shortcode popovers on window blur", async () => {
     const actual = await importOriginal<typeof import("react")>();
     return {
       ...actual,
+      memo: <T,>(fn: T) => fn,
       useState: <T,>(init: T | (() => T)) => {
         const idx = cursor++;
         if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;
@@ -1067,6 +1068,7 @@ it("preserves staged pasted attachments when onTypingChange callback identity ch
     const actual = await importOriginal<typeof import("react")>();
     return {
       ...actual,
+      memo: <T,>(fn: T) => fn,
       useState: <T,>(init: T | (() => T)) => {
         const idx = cursor++;
         if (!(idx in states)) states[idx] = typeof init === "function" ? (init as () => T)() : init;

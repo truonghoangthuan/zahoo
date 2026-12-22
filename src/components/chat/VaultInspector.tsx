@@ -23,6 +23,11 @@ const EmojiPickerPopover = lazy(() =>
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
+import {
+  useLastActiveByUser,
+  useOnlineUserIdSet,
+  usePresenceByUser,
+} from "../../hooks/usePresenceAndTypingStore";
 import type {
   ConversationAlertMode,
   ConversationDto,
@@ -117,7 +122,7 @@ interface VaultInspectorProps {
   open: boolean;
   conversation: ConversationDto;
   currentUserId: string;
-  onlineUserIds: Set<string>;
+  onlineUserIds?: Set<string>;
   presenceByUser?: Record<string, PresenceInfoDto>;
   messages: MessageDto[];
   pinnedMessages: PinnedMessageDto[];
@@ -153,7 +158,7 @@ export function VaultInspector({
   conversation,
   currentUserId,
   onlineUserIds,
-  presenceByUser = {},
+  presenceByUser,
   messages,
   pinnedMessages,
   use24Hour = false,
@@ -178,6 +183,11 @@ export function VaultInspector({
   initialLeaderboardError = null,
   onAvatarClick,
 }: VaultInspectorProps) {
+  const storeOnlineUserIds = useOnlineUserIdSet();
+  const storePresenceByUser = usePresenceByUser();
+  const lastActiveByUser = useLastActiveByUser();
+  const effectiveOnlineUserIds = onlineUserIds ?? storeOnlineUserIds;
+  const effectivePresenceByUser = presenceByUser ?? storePresenceByUser;
   const [safetyExpanded, setSafetyExpanded] = useState(
     () => conversation.is_group && conversation.needs_rekey
   );
@@ -823,9 +833,9 @@ export function VaultInspector({
           </div>
           <ul className="space-y-1.5">
             {conversation.members.map((member) => {
-              const memberPresence = presenceByUser[member.user_id] ?? {
+              const memberPresence = effectivePresenceByUser[member.user_id] ?? {
                 availability:
-                  member.is_online || onlineUserIds.has(member.user_id)
+                  member.is_online || effectiveOnlineUserIds.has(member.user_id)
                     ? member.availability !== "offline"
                       ? member.availability
                       : ("available" as const)
@@ -896,7 +906,13 @@ export function VaultInspector({
                       ) : (
                         memberPresence.availability === "offline" &&
                         (() => {
-                          const lastActive = formatLastActiveLabel(member.last_active_at);
+                          const lastActiveRaw = Object.prototype.hasOwnProperty.call(
+                            lastActiveByUser,
+                            member.user_id
+                          )
+                            ? lastActiveByUser[member.user_id]
+                            : member.last_active_at;
+                          const lastActive = formatLastActiveLabel(lastActiveRaw);
                           return lastActive ? (
                             <span className="truncate text-xs text-[var(--text-muted)] block">
                               {lastActive}

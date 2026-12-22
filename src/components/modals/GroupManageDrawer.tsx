@@ -10,6 +10,7 @@ import {
   toggleVisibleContacts,
 } from "../../lib/conversations";
 import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
+import { useLastActiveByUser } from "../../hooks/usePresenceAndTypingStore";
 
 interface GroupManageDrawerProps {
   mode: "create" | "manage";
@@ -70,6 +71,7 @@ export function GroupManageDrawer({
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [contactQuery, setContactQuery] = useState("");
   const titleId = useId();
+  const lastActiveByUser = useLastActiveByUser();
 
   useEffect(() => {
     setGroupName(mode === "manage" && conversation?.name ? conversation.name : "");
@@ -563,7 +565,13 @@ export function GroupManageDrawer({
                         )}
                         {!m.is_online &&
                           (() => {
-                            const lastActive = formatLastActiveLabel(m.last_active_at);
+                            const lastActiveRaw = Object.prototype.hasOwnProperty.call(
+                              lastActiveByUser,
+                              m.user_id
+                            )
+                              ? lastActiveByUser[m.user_id]
+                              : m.last_active_at;
+                            const lastActive = formatLastActiveLabel(lastActiveRaw);
                             return lastActive ? (
                               <span className="text-xs text-[var(--text-muted)] shrink-0">
                                 · {lastActive}

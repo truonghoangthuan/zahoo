@@ -1109,4 +1109,73 @@ describe("US3 startup, focus-loss deduplication, and hydrated session flows", ()
       harness.cleanup();
     }
   });
+
+  it("presence_and_typing_store_updates_only_matching_subscribers", async () => {
+    const { createPresenceAndTypingStore } = await import("../hooks/usePresenceAndTypingStore");
+    const store = createPresenceAndTypingStore();
+
+    const convASpy = vi.fn();
+    const convBSpy = vi.fn();
+    const presenceSpy = vi.fn();
+    const onlineSpy = vi.fn();
+    const lastActiveSpy = vi.fn();
+
+    const unsubA = store.subscribeTypingForConversation("convA", convASpy);
+    const unsubB = store.subscribeTypingForConversation("convB", convBSpy);
+    const unsubPresence = store.subscribePresenceByUser(presenceSpy);
+    const unsubOnline = store.subscribeOnlineUserIds(onlineSpy);
+    const unsubLastActive = store.subscribeLastActiveByUser(lastActiveSpy);
+
+    try {
+      store.setTypingForConversation("convA", [{ user_id: "u2", display_name: "Bob" }]);
+      expect(convASpy).toHaveBeenCalledTimes(1);
+      expect(convBSpy).toHaveBeenCalledTimes(0);
+      expect(presenceSpy).toHaveBeenCalledTimes(0);
+      expect(onlineSpy).toHaveBeenCalledTimes(0);
+      expect(lastActiveSpy).toHaveBeenCalledTimes(0);
+      expect(store.getTypingForConversation("convA")).toEqual([
+        { user_id: "u2", display_name: "Bob" },
+      ]);
+      expect(store.getTypingForConversation("convB")).toEqual([]);
+
+      store.setPresenceSnapshot(["u2"], {
+        u2: { availability: "available", status_note: "focus" },
+      });
+      store.setLastActiveSnapshot({ u2: "2026-12-22T12:00:00.000Z" });
+      expect(presenceSpy).toHaveBeenCalledTimes(1);
+      expect(onlineSpy).toHaveBeenCalledTimes(1);
+      expect(lastActiveSpy).toHaveBeenCalledTimes(1);
+      expect(convASpy).toHaveBeenCalledTimes(1);
+      expect(convBSpy).toHaveBeenCalledTimes(0);
+
+      // Identical snapshot is a no-op (does not re-notify listeners).
+      store.setTypingForConversation("convA", [{ user_id: "u2", display_name: "Bob" }]);
+      store.setPresenceSnapshot(["u2"], {
+        u2: { availability: "available", status_note: "focus" },
+      });
+      store.setLastActiveSnapshot({ u2: "2026-12-22T12:00:00.000Z" });
+      expect(convASpy).toHaveBeenCalledTimes(1);
+      expect(presenceSpy).toHaveBeenCalledTimes(1);
+      expect(onlineSpy).toHaveBeenCalledTimes(1);
+      expect(lastActiveSpy).toHaveBeenCalledTimes(1);
+
+      store.resetPresenceAndTyping();
+      expect(store.getTypingForConversation("convA")).toEqual([]);
+      expect(store.getTypingForConversation("convB")).toEqual([]);
+      expect(store.getOnlineUserIds()).toEqual([]);
+      expect(store.getPresenceByUser()).toEqual({});
+      expect(store.getLastActiveByUser()).toEqual({});
+      expect(convASpy).toHaveBeenCalledTimes(2);
+      expect(convBSpy).toHaveBeenCalledTimes(0);
+      expect(presenceSpy).toHaveBeenCalledTimes(2);
+      expect(onlineSpy).toHaveBeenCalledTimes(2);
+      expect(lastActiveSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubA();
+      unsubB();
+      unsubPresence();
+      unsubOnline();
+      unsubLastActive();
+    }
+  });
 });

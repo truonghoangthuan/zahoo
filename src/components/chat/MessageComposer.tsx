@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   Check,
@@ -121,7 +121,7 @@ export async function stagePastedImageViaIpc(
 
 export { scheduleTextareaResize };
 
-export function MessageComposer({
+export const MessageComposer = memo(function MessageComposer({
   replyingTo,
   replyQuoteText = null,
   onCancelReply,
@@ -1346,4 +1346,4 @@ export function MessageComposer({
       </div>
     </div>
   );
-}
+});

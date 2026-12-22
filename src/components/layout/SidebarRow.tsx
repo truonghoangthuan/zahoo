@@ -4,6 +4,7 @@ import type { ConversationDto, PresenceInfoDto, TypingUserDto } from "../../lib/
 import { formatDisappearingTimerLabel, formatSidebarTimestamp, getInitials } from "../../lib/formatting";
 import { getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
 import { buildConversationPreviewLabel, getConversationTitle } from "../../lib/ui-polish";
+import { useConversationTypingUsers } from "../../hooks/usePresenceAndTypingStore";
 
 export const PREWARM_DWELL_MS = 150;
 
@@ -12,7 +13,7 @@ interface SidebarRowProps {
   currentUserId: string;
   active: boolean;
   online: boolean;
-  typingUsers: TypingUserDto[];
+  typingUsers?: TypingUserDto[];
   peerAvailability: PresenceInfoDto["availability"];
   isPinned: boolean;
   isMuted: boolean;
@@ -72,7 +73,8 @@ export const SidebarRow = memo(function SidebarRow({
   }, [active, conv.id, onPrewarmConversation]);
 
   useEffect(() => cancelPrewarm, [cancelPrewarm]);
-  const typing = typingUsers.filter((t) => t.user_id !== currentUserId);
+  const storeTypingUsers = useConversationTypingUsers(typingUsers === undefined ? conv.id : null);
+  const typing = (typingUsers ?? storeTypingUsers).filter((t) => t.user_id !== currentUserId);
   const title = getConversationTitle(conv, currentUserId, contactNicknames);
   const peer = !conv.is_group
     ? conv.members.find((m) => m.user_id !== currentUserId)
