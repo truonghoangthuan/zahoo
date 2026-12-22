@@ -1,22 +1,36 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{Duration, Utc};
 use private_talk_lib::commands::auth::{auth_register_core, RegisterArgs};
-use private_talk_lib::commands::conversations::conversation_open_note_to_self_core;
+use private_talk_lib::commands::contacts::{
+    contact_add_by_username_core, contact_respond_request_core,
+};
+use private_talk_lib::commands::conversations::{
+    conversation_open_note_to_self_core, conversation_start_direct_core,
+};
 use private_talk_lib::commands::messages::search::search_messages_core;
 use private_talk_lib::commands::messages::{
-    extract_first_http_url, fetch_and_decrypt_single_message_with_digest, message_edit_core,
-    message_send_with_preview_core, parse_html_link_preview, to_link_preview_dto,
+    aggregate_poll_rows, extract_first_http_url, fetch_and_decrypt_single_message_with_digest,
+    message_edit_core, message_mark_seen_core, message_remove_batch_core, message_remove_core,
+    message_send_core, message_send_with_preview_core, parse_html_link_preview,
+    to_link_preview_dto, PastedAttachmentInput,
 };
 use private_talk_lib::commands::spoiler::mask_spoilers;
-use private_talk_lib::commands::{AppState, LinkPreviewDto, MessageDto};
-use private_talk_lib::crypto::aead::{AttachmentMetadata, DecryptionStatus};
+use private_talk_lib::commands::{
+    preferences_update_extended_core, AppState, LinkPreviewDto, MessageDto, PreferencesUpdatePatch,
+};
+use private_talk_lib::crypto::aead::{
+    encrypt_and_sign_poll_vote, sign_poll_close, AttachmentMetadata, DecryptionStatus,
+    EncryptedPollVoteEnvelope, PollDefinitionEnvelope,
+};
 use private_talk_lib::crypto::keys::IdentityKeyPair;
 use private_talk_lib::platform::dpapi::{AvailabilityStatus, DpapiProtectedSession};
 use private_talk_lib::state::media_cache::MediaDescriptor;
 use private_talk_lib::state::search_index::SearchIndex;
-use private_talk_lib::supabase::{ProfileRow, SupabaseClient, SupabaseConfig};
+use private_talk_lib::supabase::{
+    PollClosureRow, PollVoteRow, ProfileRow, SupabaseClient, SupabaseConfig,
+};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -395,4 +409,319 @@ async fn message_edit_and_send_ignore_urls_inside_spoilers_for_link_preview() {
             .await
             .expect("edit to multi-token spoiler");
     assert!(edited_multi_token.link_preview.is_none());
+}
+
+#[test]
+fn aggregate_poll_rows_deduplicates_replayed_single_choice_votes_per_user() {
+    let cid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let creator_id = Uuid::new_v4();
+    let voter_id = Uuid::new_v4();
+    let late_voter_id = Uuid::new_v4();
+    let creator_keys = IdentityKeyPair::generate();
+    let voter_keys = IdentityKeyPair::generate();
+    let late_voter_keys = IdentityKeyPair::generate();
+    let epoch_key = [42u8; 32];
+    let mut epoch_keys = HashMap::new();
+    epoch_keys.insert(1, epoch_key);
+
+    let now = Utc::now();
+    let mut profiles = HashMap::new();
+    for (id, uname, name, keys) in [
+        (creator_id, "creator", "Creator", &creator_keys),
+        (voter_id, "voter", "Voter", &voter_keys),
+        (late_voter_id, "late", "Late", &late_voter_keys),
+    ] {
+        profiles.insert(
+            id,
+            ProfileRow {
+                id,
+                username: uname.into(),
+                display_name: name.into(),
+                avatar_path: None,
+                public_enc_key: keys.x25519_public.to_vec(),
+                public_sign_key: keys.ed25519_public.to_vec(),
+                share_last_active: true,
+                last_active_at: None,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+    }
+
+    let active_members: HashSet<Uuid> = [creator_id, voter_id, late_voter_id].into_iter().collect();
+    let def = PollDefinitionEnvelope {
+        question: "Pick one".into(),
+        options: vec!["Option A".into(), "Option B".into()],
+        allow_multiple: false,
+    };
+    let poll_defs = vec![(mid, creator_id, def)];
+
+    let t1 = now - Duration::seconds(30);
+    let t2 = now - Duration::seconds(20);
+    let t_close_early = now - Duration::seconds(15);
+    let t_mid = now - Duration::seconds(10);
+    let t_close_late = now - Duration::seconds(5);
+
+    let enc_v1 = encrypt_and_sign_poll_vote(
+        cid,
+        mid,
+        voter_id,
+        1,
+        &epoch_key,
+        &voter_keys.ed25519_private,
+        &EncryptedPollVoteEnvelope {
+            option_indices: vec![0],
+        },
+        2,
+        false,
+    )
+    .expect("enc v1");
+    let enc_v2 = encrypt_and_sign_poll_vote(
+        cid,
+        mid,
+        voter_id,
+        1,
+        &epoch_key,
+        &voter_keys.ed25519_private,
+        &EncryptedPollVoteEnvelope {
+            option_indices: vec![1],
+        },
+        2,
+        false,
+    )
+    .expect("enc v2");
+    let enc_late = encrypt_and_sign_poll_vote(
+        cid,
+        mid,
+        late_voter_id,
+        1,
+        &epoch_key,
+        &late_voter_keys.ed25519_private,
+        &EncryptedPollVoteEnvelope {
+            option_indices: vec![0],
+        },
+        2,
+        false,
+    )
+    .expect("enc late");
+
+    let vote_t1 = PollVoteRow {
+        conversation_id: cid,
+        message_id: mid,
+        user_id: voter_id,
+        epoch: 1,
+        nonce: enc_v1.nonce.to_vec(),
+        ciphertext: enc_v1.ciphertext,
+        signature: enc_v1.signature.to_vec(),
+        updated_at: t1,
+    };
+    let vote_t2 = PollVoteRow {
+        conversation_id: cid,
+        message_id: mid,
+        user_id: voter_id,
+        epoch: 1,
+        nonce: enc_v2.nonce.to_vec(),
+        ciphertext: enc_v2.ciphertext,
+        signature: enc_v2.signature.to_vec(),
+        updated_at: t2,
+    };
+    let vote_late = PollVoteRow {
+        conversation_id: cid,
+        message_id: mid,
+        user_id: late_voter_id,
+        epoch: 1,
+        nonce: enc_late.nonce.to_vec(),
+        ciphertext: enc_late.ciphertext,
+        signature: enc_late.signature.to_vec(),
+        updated_at: t_mid,
+    };
+
+    let close_sig = sign_poll_close(cid, mid, creator_id, 1, &creator_keys.ed25519_private);
+    let closures = vec![
+        PollClosureRow {
+            conversation_id: cid,
+            message_id: mid,
+            closed_by: creator_id,
+            epoch: 1,
+            signature: close_sig.to_vec(),
+            closed_at: t_close_late,
+        },
+        PollClosureRow {
+            conversation_id: cid,
+            message_id: mid,
+            closed_by: creator_id,
+            epoch: 1,
+            signature: close_sig.to_vec(),
+            closed_at: t_close_early,
+        },
+    ];
+
+    // Forward order [t1, t2] and reverse order [t2, t1] must both keep only t2 (option 1),
+    // and earliest closure must exclude vote_late (t_mid > t_close_early).
+    for votes in [
+        vec![vote_t1.clone(), vote_t2.clone(), vote_late.clone()],
+        vec![vote_t2, vote_t1, vote_late],
+    ] {
+        let out = aggregate_poll_rows(
+            cid,
+            creator_id,
+            true,
+            Some(creator_id),
+            &active_members,
+            &poll_defs,
+            &votes,
+            &closures,
+            &profiles,
+            &epoch_keys,
+        );
+        let state = out.get(&mid).expect("poll state");
+        assert_eq!(state.options[0].vote_count, 0);
+        assert_eq!(state.options[1].vote_count, 1);
+        assert_eq!(state.total_voters, 1);
+        assert_eq!(state.closed_at, Some(t_close_early));
+    }
+}
+
+#[tokio::test]
+async fn message_remove_batch_cleans_up_committed_rows_when_one_was_already_removed() {
+    let (_dir, state, cid, cid_str) = setup_note_to_self("alice_batch_022").await;
+    let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    let m1 = message_send_core(
+        &state,
+        &cid_str,
+        Some("batch-m1-token".into()),
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "m1.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: tiny_png_b64.into(),
+        }),
+    )
+    .await
+    .expect("send m1");
+    let m2 = message_send_core(
+        &state,
+        &cid_str,
+        Some("batch-m2-token".into()),
+        None,
+        None,
+        Some(PastedAttachmentInput {
+            file_name: "m2.png".into(),
+            mime_type: "image/png".into(),
+            bytes_base64: tiny_png_b64.into(),
+        }),
+    )
+    .await
+    .expect("send m2");
+
+    let m2_mid = Uuid::parse_str(&m2.id).expect("m2 uuid");
+    let m2_blob_path = format!("{cid}/{m2_mid}.enc");
+    assert!(state
+        .supabase
+        .local_store
+        .lock()
+        .expect("store")
+        .chat_media
+        .contains_key(&m2_blob_path));
+    seed_media_caches(&state, cid, m2_mid);
+
+    message_remove_core(&state, &m1.id)
+        .await
+        .expect("remove m1 first");
+
+    let res = message_remove_batch_core(&state, &cid_str, vec![m1.id.clone(), m2.id.clone()])
+        .await
+        .expect("batch remove cleans up committed m2 even though m1 was already removed");
+
+    assert_eq!(res.removed_ids, vec![m2.id.clone()]);
+    assert_eq!(res.updated_messages.len(), 1);
+    assert_eq!(res.updated_messages[0].id, m2.id);
+    assert!(res.updated_messages[0].is_removed);
+    assert!(!state
+        .supabase
+        .local_store
+        .lock()
+        .expect("store")
+        .chat_media
+        .contains_key(&m2_blob_path));
+    let hits = search_messages_core(&state, "batch-m2-token", Some(&cid_str), 10)
+        .await
+        .expect("search m2 after batch remove");
+    assert_eq!(hits.total_matches, 0);
+    assert!(state.media_cache.get(cid, m2_mid).is_none());
+    assert!(state.media_descriptor_cache.get(cid, m2_mid).is_none());
+
+    // When every requested message was already removed, batch remove fails closed with FORBIDDEN.
+    let err = message_remove_batch_core(&state, &cid_str, vec![m1.id, m2.id])
+        .await
+        .expect_err("all already removed returns FORBIDDEN");
+    assert_eq!(err.code, "FORBIDDEN");
+}
+
+#[tokio::test]
+async fn message_mark_seen_returns_true_when_local_watermark_advances_with_receipts_off() {
+    let dir = tempdir().expect("tempdir");
+    let supabase = SupabaseClient::new_local();
+
+    let alice = AppState::new_for_test(dir.path().join("alice.dpapi"), supabase.clone());
+    let alice_prof = auth_register_core(
+        &alice,
+        RegisterArgs {
+            username: "alice_wm_022".into(),
+            password: "strong-password-1".into(),
+            display_name: "Alice".into(),
+        },
+    )
+    .await
+    .expect("register alice");
+
+    let bob = AppState::new_for_test(dir.path().join("bob.dpapi"), supabase.clone());
+    let bob_prof = auth_register_core(
+        &bob,
+        RegisterArgs {
+            username: "bob_wm_022".into(),
+            password: "strong-password-1".into(),
+            display_name: "Bob".into(),
+        },
+    )
+    .await
+    .expect("register bob");
+
+    contact_add_by_username_core(&alice, "bob_wm_022")
+        .await
+        .expect("add bob");
+    contact_respond_request_core(&bob, &alice_prof.id, true)
+        .await
+        .expect("accept alice");
+    let conv = conversation_start_direct_core(&alice, &bob_prof.id)
+        .await
+        .expect("start dm");
+
+    preferences_update_extended_core(
+        &alice,
+        PreferencesUpdatePatch {
+            send_read_receipts: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("disable read receipts");
+
+    let peer_msg = message_send_core(&bob, &conv.id, Some("hi alice".into()), None, None, None)
+        .await
+        .expect("bob sends msg");
+
+    let first = message_mark_seen_core(&alice, &conv.id, &peer_msg.id)
+        .await
+        .expect("first mark seen");
+    assert!(first, "advancing local watermark must return Ok(true)");
+
+    let duplicate = message_mark_seen_core(&alice, &conv.id, &peer_msg.id)
+        .await
+        .expect("duplicate mark seen");
+    assert!(!duplicate, "duplicate mark seen must return Ok(false)");
+    assert!(supabase.local_store.lock().expect("store").reads.is_empty());
 }
