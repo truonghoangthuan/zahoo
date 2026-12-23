@@ -46,3 +46,34 @@ Create a Database Webhook in the Supabase Dashboard (Database -> Webhooks):
 - **HTTP Headers:**
   - `Content-Type`: `application/json`
   - `x-webhook-secret`: `<exact value of PUSH_WEBHOOK_SECRET>`
+
+## `fetch-link-preview`
+
+Authenticated Open Graph / HTML metadata fetcher for the Mobile PWA (`POST` JSON `{ "url": "https://..." }`).
+
+### Security Guarantees
+
+- Requires a valid Supabase user JWT (`Authorization: Bearer <token>`), verified against `/auth/v1/user`.
+- Locks CORS via `PWA_ALLOWED_ORIGIN` (emits `Access-Control-Allow-Origin` for that exact origin plus `Vary: Origin`).
+- Enforces strict SSRF protection (`ssrf.ts`):
+  - Allows only `http:` and `https:` URLs without userinfo, whitespace, or control characters (max 2048 chars).
+  - Rejects `localhost`, `*.localhost`, `*.local`, and `*.internal`.
+  - Resolves DNS (`A` and `AAAA`) before every request and blocks private, loopback, link-local, unspecified, multicast, CGNAT, documentation, benchmarking, reserved/broadcast IPv4 and loopback, unspecified, ULA, link-local, NAT64, 6to4, Teredo, site-local, and IPv4-mapped forbidden IPv6 addresses.
+  - Handles redirects manually (max 3 hops) and re-validates every hop and its resolved IPs.
+- Enforces a 3-second total timeout, `text/html` / `application/xhtml+xml` content types, and capped body reads (`MAX_PREVIEW_BYTES`).
+- Returns generic `internal_error` on failure and never logs requested URLs or JWTs.
+
+### Required Secrets
+
+| Secret | Description |
+| --- | --- |
+| `SUPABASE_URL` | Project API URL (auto-provided in hosted runtime). |
+| `SUPABASE_ANON_KEY` | Public anon key used with the caller's Bearer JWT to verify the session. |
+| `PWA_ALLOWED_ORIGIN` | Exact production PWA origin (for example, `https://<your-pwa-domain>`). |
+
+### Deploy
+
+```powershell
+npx supabase secrets set PWA_ALLOWED_ORIGIN=https://<your-pwa-domain>
+npx supabase functions deploy fetch-link-preview
+```
