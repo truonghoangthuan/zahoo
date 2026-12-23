@@ -16,6 +16,7 @@ import {
   toggleDoubleClickZoom,
   zoomFromWheelDelta,
 } from "../../lib/ui-polish";
+import { computePinchZoom, shouldDismissLightboxSwipe } from "../mobile/gestures";
 
 const ZERO_PAN: LightboxPanOffset = { x: 0, y: 0 };
 const DRAG_PAN_THRESHOLD_PX = 3;
@@ -89,6 +90,14 @@ export function MediaLightbox({
     originPan: LightboxPanOffset;
     moved: boolean;
   } | null>(null);
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ initialDist: number; initialZoom: number } | null>(null);
+  const swipeDismissRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const backdropGuardRef = useRef(createBackdropClickGuard());
 
   const curItemMsgId = activeItem?.messageId ?? null;
@@ -124,6 +133,9 @@ export function MediaLightbox({
       setPan(ZERO_PAN);
       setIsDragging(false);
       dragRef.current = null;
+      touchPointersRef.current.clear();
+      pinchRef.current = null;
+      swipeDismissRef.current = null;
     }
   }, [isLightboxBlurred]);
 
@@ -132,6 +144,10 @@ export function MediaLightbox({
     setPan(ZERO_PAN);
     setIsDragging(false);
     dragRef.current = null;
+    touchPointersRef.current.clear();
+    pinchRef.current = null;
+    swipeDismissRef.current = null;
+    lastTapRef.current = null;
     backdropGuardRef.current.clear();
     setActionError(null);
     setImageCopied(false);
@@ -240,6 +256,36 @@ export function MediaLightbox({
   };
 
   const finishPointerDrag = (e: React.PointerEvent<HTMLImageElement>) => {
+    if (e.pointerType === "touch") {
+      touchPointersRef.current.delete(e.pointerId);
+      if (touchPointersRef.current.size < 2) {
+        pinchRef.current = null;
+      }
+      const swipe = swipeDismissRef.current;
+      if (swipe && swipe.pointerId === e.pointerId) {
+        const dx = e.clientX - swipe.startX;
+        const dy = e.clientY - swipe.startY;
+        swipeDismissRef.current = null;
+        if (shouldDismissLightboxSwipe(dx, dy, zoom)) {
+          onSelectMessageId(null);
+          return;
+        }
+        if (Math.hypot(dx, dy) < 12 && !isLightboxBlurred) {
+          const now = Date.now();
+          const last = lastTapRef.current;
+          if (last && now - last.time <= 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 32) {
+            lastTapRef.current = null;
+            setZoom((z) => {
+              const next = toggleDoubleClickZoom(z);
+              if (next <= MIN_LIGHTBOX_ZOOM) setPan(ZERO_PAN);
+              return next;
+            });
+          } else {
+            lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+          }
+        }
+      }
+    }
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (drag.moved) {
@@ -391,7 +437,7 @@ export function MediaLightbox({
         </div>
       ) : (
         <div
-          className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isLightboxBlurred ? "overflow-hidden" : ""}`}
+          className={`relative touch-none flex items-center justify-center max-w-full max-h-full rounded-lg ${isLightboxBlurred ? "overflow-hidden" : ""}`}
           onClick={(e) => e.stopPropagation()}
         >
           {resolvedActiveMedia.loading ? (
@@ -410,7 +456,30 @@ export function MediaLightbox({
               draggable={false}
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => {
-                if (isLightboxBlurred || zoom <= MIN_LIGHTBOX_ZOOM || e.button !== 0) return;
+                if (isLightboxBlurred) return;
+                if (e.pointerType === "touch") {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                  if (touchPointersRef.current.size === 2) {
+                    const pts = Array.from(touchPointersRef.current.values());
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    pinchRef.current = { initialDist: dist, initialZoom: zoom };
+                    swipeDismissRef.current = null;
+                    dragRef.current = null;
+                    setIsDragging(false);
+                    return;
+                  }
+                  if (zoom <= MIN_LIGHTBOX_ZOOM) {
+                    swipeDismissRef.current = {
+                      pointerId: e.pointerId,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                    };
+                    return;
+                  }
+                }
+                if (zoom <= MIN_LIGHTBOX_ZOOM || e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
                 backdropGuardRef.current.clear();
@@ -425,6 +494,21 @@ export function MediaLightbox({
                 setIsDragging(true);
               }}
               onPointerMove={(e) => {
+                if (e.pointerType === "touch" && touchPointersRef.current.has(e.pointerId)) {
+                  touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                  if (touchPointersRef.current.size === 2 && pinchRef.current) {
+                    const pts = Array.from(touchPointersRef.current.values());
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    setZoom(
+                      computePinchZoom(
+                        pinchRef.current.initialDist,
+                        dist,
+                        pinchRef.current.initialZoom
+                      )
+                    );
+                    return;
+                  }
+                }
                 const drag = dragRef.current;
                 if (!drag || drag.pointerId !== e.pointerId) return;
                 const dx = e.clientX - drag.startX;

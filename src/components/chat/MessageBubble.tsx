@@ -34,6 +34,13 @@ import { buildMessageContextMenuItems } from "./MessageBubbleContextMenu";
 import { MessageBubblePoll } from "./MessageBubblePoll";
 import { MessageFileAttachment } from "./MessageFileAttachment";
 import { MessageReactionChips } from "./MessageReactionChips";
+import { NARROW_LAYOUT_BREAKPOINT_PX } from "../layout/AppShell";
+import { MobileActionSheet } from "../mobile/MobileActionSheet";
+import {
+  computeSwipeReplyOffset,
+  LONG_PRESS_DELAY_MS,
+  shouldCancelLongPress,
+} from "../mobile/gestures";
 
 export { buildMessageContextMenuItems, type BuildMessageContextMenuParams } from "./MessageBubbleContextMenu";
 
@@ -138,6 +145,8 @@ export const MessageBubble = memo(function MessageBubble({
   const [senderAvatarFailed, setSenderAvatarFailed] = useState(false);
   const [failedSeenAvatars, setFailedSeenAvatars] = useState<Set<string>>(() => new Set());
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [swipeOffsetPx, setSwipeOffsetPx] = useState(0);
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const [showAllReactions, setShowAllReactions] = useState(false);
   const [reactionPickerPos, setReactionPickerPos] = useState<{ left: number; top: number } | null>(null);
@@ -150,6 +159,23 @@ export const MessageBubble = memo(function MessageBubble({
   const editResizeCancelRef = useRef<(() => void) | null>(null);
   const reactionPickerRef = useRef<HTMLDivElement | null>(null);
   const reactionTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    abortedByVerticalScroll: boolean;
+    longPressFired: boolean;
+  } | null>(null);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearLongPressTimer, []);
 
   useLayoutEffect(() => {
     if (!reactionPickerOpen || typeof window === "undefined") {
@@ -436,43 +462,104 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  const menuItems: ContextMenuItem[] = menuPos
-    ? buildMessageContextMenuItems({
-        menuOpen: true,
-        isOwn,
-        message,
-        isBookmarked,
-        isSelected,
-        selectedQuote,
-        copyText,
-        hasReactionHandler: Boolean(onToggleReaction),
-        onReact: () => {
-          setShowAllReactions(false);
-          setReactionPickerOpen(true);
-        },
-        onReply,
-        onQuoteReply: () => {
-          onReply(message, selectedQuote);
-          setSelectedQuote(null);
-          if (typeof window !== "undefined") {
-            window.getSelection()?.removeAllRanges();
-          }
-        },
-        onCopy: () => void handleCopy(),
-        onTogglePin,
-        onToggleBookmark,
-        onForwardMessage,
-        onToggleSelect,
-        onEditStart: () => {
-          setDraftText(message.text || "");
-          setEditing(true);
-        },
-        onConfirmRemove: () => setConfirmingRemove(true),
-      })
-    : [];
+  const menuItems: ContextMenuItem[] =
+    menuPos || mobileSheetOpen
+      ? buildMessageContextMenuItems({
+          menuOpen: true,
+          isOwn,
+          message,
+          isBookmarked,
+          isSelected,
+          selectedQuote,
+          copyText,
+          hasReactionHandler: Boolean(onToggleReaction),
+          onReact: () => {
+            setShowAllReactions(false);
+            setReactionPickerOpen(true);
+          },
+          onReply,
+          onQuoteReply: () => {
+            onReply(message, selectedQuote);
+            setSelectedQuote(null);
+            if (typeof window !== "undefined") {
+              window.getSelection()?.removeAllRanges();
+            }
+          },
+          onCopy: () => void handleCopy(),
+          onTogglePin,
+          onToggleBookmark,
+          onForwardMessage,
+          onToggleSelect,
+          onEditStart: () => {
+            setDraftText(message.text || "");
+            setEditing(true);
+          },
+          onConfirmRemove: () => setConfirmingRemove(true),
+        })
+      : [];
 
   const isOutbox = Boolean(message.outboxStatus);
   const deliveryState = resolveMessageDeliveryState(message, isOwn);
+
+  const handleTouchPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "touch" || editing || message.pending || isOutbox || selectionMode) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select")) return;
+    clearLongPressTimer();
+    touchGestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      abortedByVerticalScroll: false,
+      longPressFired: false,
+    };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      const g = touchGestureRef.current;
+      if (!g || g.abortedByVerticalScroll) return;
+      g.longPressFired = true;
+      navigator.vibrate?.(10);
+      refreshSelectionQuote();
+      setMobileSheetOpen(true);
+    }, LONG_PRESS_DELAY_MS);
+  };
+
+  const handleTouchPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = touchGestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (shouldCancelLongPress(dx, dy)) {
+      clearLongPressTimer();
+    }
+    if (g.longPressFired || g.abortedByVerticalScroll) return;
+    const swipe = computeSwipeReplyOffset(dx, dy);
+    if (swipe.abortedByVerticalScroll) {
+      g.abortedByVerticalScroll = true;
+      clearLongPressTimer();
+      setSwipeOffsetPx(0);
+      return;
+    }
+    setSwipeOffsetPx(swipe.offsetPx);
+  };
+
+  const handleTouchPointerEnd = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const g = touchGestureRef.current;
+    if (!g || g.pointerId !== e.pointerId) return;
+    clearLongPressTimer();
+    if (!cancelled && !g.longPressFired && !g.abortedByVerticalScroll) {
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (computeSwipeReplyOffset(dx, dy).triggered) {
+        navigator.vibrate?.(10);
+        onReply(message);
+      }
+    }
+    touchGestureRef.current = null;
+    setSwipeOffsetPx(0);
+  };
 
   const handleBubbleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -558,7 +645,28 @@ export const MessageBubble = memo(function MessageBubble({
         </span>
       )}
 
-      <div className="relative flex items-end gap-1.5 max-w-[min(75%,42rem)]">
+      <div
+        onPointerDown={handleTouchPointerDown}
+        onPointerMove={handleTouchPointerMove}
+        onPointerUp={(e) => handleTouchPointerEnd(e, false)}
+        onPointerCancel={(e) => handleTouchPointerEnd(e, true)}
+        style={
+          swipeOffsetPx > 0
+            ? { transform: `translateX(${swipeOffsetPx}px)` }
+            : undefined
+        }
+        className={`relative flex items-end gap-1.5 max-w-[min(75%,42rem)] ${
+          swipeOffsetPx === 0 ? "transition-transform duration-150" : ""
+        }`}
+      >
+        {swipeOffsetPx > 0 && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-8 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-surface-elevated)] text-[var(--accent-text)] shadow-xs"
+          >
+            <Reply className="w-3.5 h-3.5" />
+          </span>
+        )}
         {!editing && !message.pending && !isOutbox && !selectionMode && (
           <div
             data-no-dblclick-reply="true"
@@ -651,12 +759,19 @@ export const MessageBubble = memo(function MessageBubble({
                   type="button"
                   onClick={(e) => {
                     refreshSelectionQuote();
+                    if (
+                      typeof window !== "undefined" &&
+                      window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX
+                    ) {
+                      setMobileSheetOpen(true);
+                      return;
+                    }
                     const rect = e.currentTarget.getBoundingClientRect();
                     setMenuPos({ x: rect.left, y: rect.bottom + 4 });
                   }}
                   disabled={busy}
                   aria-label="More message actions"
-                  aria-expanded={menuPos !== null}
+                  aria-expanded={menuPos !== null || mobileSheetOpen}
                   className="ui-icon-btn-sm"
                   title="More actions"
                 >
@@ -1103,6 +1218,21 @@ export const MessageBubble = memo(function MessageBubble({
           y={menuPos.y}
           items={menuItems}
           onClose={() => setMenuPos(null)}
+          ariaLabel="Message actions"
+        />
+      )}
+
+      {mobileSheetOpen && (
+        <MobileActionSheet
+          open={mobileSheetOpen}
+          quickReactionEmojis={resolveQuickReactionEmojis(quickReactionEmojis)}
+          onSelectReaction={
+            onToggleReaction
+              ? (emoji) => void onToggleReaction(message.id, emoji)
+              : undefined
+          }
+          items={menuItems}
+          onClose={() => setMobileSheetOpen(false)}
           ariaLabel="Message actions"
         />
       )}
