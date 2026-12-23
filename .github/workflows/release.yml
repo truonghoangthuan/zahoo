@@ -76,7 +76,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            src-tauri/target/
+            target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install frontend dependencies
@@ -89,7 +89,7 @@ jobs:
         run: npm test
 
       - name: Rust security & unit test gate
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --workspace
         env:
           PRIVATE_TALK_UPDATER_PUBKEY: ${{ vars.PRIVATE_TALK_UPDATER_PUBKEY }}
           PRIVATE_TALK_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
@@ -112,7 +112,7 @@ jobs:
           $ver = $env:RELEASE_VERSION
           $tag = $env:RELEASE_TAG
           $repo = $env:GITHUB_REPOSITORY
-          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $nsisDir = "target/release/bundle/nsis"
           $installer = Get-ChildItem -Path $nsisDir -Filter "*_${ver}_x64-setup.exe" | Select-Object -First 1
           if (-not $installer) {
             throw "Expected NSIS installer for version $ver not found in $nsisDir"
