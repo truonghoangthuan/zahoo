@@ -128,11 +128,27 @@ BEGIN
                 p_signature,
                 now()
             )
+            ON CONFLICT (user_id) DO NOTHING
             RETURNING s.* INTO v_row;
 
-            RETURN QUERY
-            SELECT true, v_row.version, v_row.nonce, v_row.ciphertext, v_row.signature, v_row.updated_at;
-            RETURN;
+            IF FOUND THEN
+                RETURN QUERY
+                SELECT true, v_row.version, v_row.nonce, v_row.ciphertext, v_row.signature, v_row.updated_at;
+                RETURN;
+            END IF;
+
+            -- A concurrent direct INSERT bypassed the advisory lock; return the winning row for retry.
+            SELECT s.*
+            INTO v_row
+            FROM public.user_encrypted_state AS s
+            WHERE s.user_id = caller_id
+            FOR UPDATE;
+
+            IF FOUND THEN
+                RETURN QUERY
+                SELECT false, v_row.version, v_row.nonce, v_row.ciphertext, v_row.signature, v_row.updated_at;
+                RETURN;
+            END IF;
         END IF;
 
         RETURN QUERY
