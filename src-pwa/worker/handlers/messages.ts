@@ -26,9 +26,11 @@ import {
   encryptMessage,
   encryptPollVote,
   encryptReaction,
+  signPollClose,
   verifyDecryptMessage,
   verifyDecryptPollVote,
   verifyDecryptReaction,
+  verifyPollClose,
   zeroizeBytes,
 } from "../crypto-bridge";
 import { WorkerError } from "../protocol";
@@ -212,7 +214,20 @@ async function hydratePollStates(
         // Fail closed
       }
     }
-    const closure = closures.find((c) => c.message_id === mid) ?? null;
+    const closure =
+      closures.find((c) => {
+        if (c.message_id !== mid) return false;
+        const closerProfile = profiles.get(c.closed_by);
+        if (!closerProfile) return false;
+        return verifyPollClose(
+          conversationId,
+          c.message_id,
+          c.closed_by,
+          c.epoch,
+          closerProfile.public_sign_key,
+          c.signature
+        );
+      }) ?? null;
     const closedBy = closure ? profiles.get(closure.closed_by) : null;
     out.set(mid, {
       question: def.question,
@@ -1034,15 +1049,22 @@ export async function handlePollClose(
   state: WorkerState,
   params: { conversationId: string; messageId: string }
 ): Promise<PollStateDto> {
-  const { session } = state.requireUnlockedSession();
+  const { session, ed25519Priv } = state.requireUnlockedSession();
   const token = await state.ensureFreshAccessToken();
   const row = await state.postgrest.getMessage(token, params.messageId);
+  const signature = signPollClose(
+    params.conversationId,
+    params.messageId,
+    session.user_id,
+    row.epoch,
+    ed25519Priv
+  );
   await state.postgrest.insertPollClosure(token, {
     conversation_id: params.conversationId,
     message_id: params.messageId,
     closed_by: session.user_id,
     epoch: row.epoch,
-    signature: new Uint8Array(64),
+    signature,
     closed_at: new Date(state.now()).toISOString(),
   });
   const [updated] = await hydrateMessages(state, [row]);

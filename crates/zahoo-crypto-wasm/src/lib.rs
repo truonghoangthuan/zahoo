@@ -798,6 +798,48 @@ pub fn merge_synced_user_state(local_json: &str, remote_json: &str) -> Result<St
 }
 
 #[wasm_bindgen]
+pub fn sign_poll_close(
+    conversation_id: &str,
+    message_id: &str,
+    closed_by: &str,
+    epoch: i32,
+    sender_ed25519_priv: &[u8],
+) -> Result<Uint8Array, JsValue> {
+    let conv_uuid = parse_uuid(conversation_id)?;
+    let msg_uuid = parse_uuid(message_id)?;
+    let closed_by_uuid = parse_uuid(closed_by)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
+    let sig = aead::sign_poll_close(conv_uuid, msg_uuid, closed_by_uuid, epoch, &ed_priv);
+    Ok(Uint8Array::from(&sig[..]))
+}
+
+#[wasm_bindgen]
+pub fn verify_poll_close(
+    conversation_id: &str,
+    message_id: &str,
+    closed_by: &str,
+    epoch: i32,
+    sender_ed25519_pub: &[u8],
+    signature: &[u8],
+) -> Result<bool, JsValue> {
+    let conv_uuid = parse_uuid(conversation_id)?;
+    let msg_uuid = parse_uuid(message_id)?;
+    let closed_by_uuid = parse_uuid(closed_by)?;
+    let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
+    if signature.len() != 64 {
+        return Ok(false);
+    }
+    Ok(aead::verify_poll_close(
+        conv_uuid,
+        msg_uuid,
+        closed_by_uuid,
+        epoch,
+        &ed_pub,
+        signature,
+    ))
+}
+
+#[wasm_bindgen]
 pub fn compute_identity_fingerprint(
     x25519_pub: &[u8],
     ed25519_pub: &[u8],

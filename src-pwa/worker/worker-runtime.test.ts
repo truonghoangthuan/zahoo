@@ -1335,4 +1335,152 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
     expect(restoredPrefs.notification_privacy).toBe("full_preview");
     expect(restoredPrefs.share_last_active).toBe(false);
   });
+
+  it("signs poll_close with Ed25519 and verifies closed_by_id", async () => {
+    const alice = makeRuntime(mock.fetchImpl, aliceVault);
+    const aliceProf = (await alice.dispatch("auth_register", {
+      username: "alice",
+      password: "pw1",
+      displayName: "Alice",
+    })) as { id: string };
+    const conv = (await alice.dispatch("conversation_create_group", {
+      name: "Poll Group",
+      memberUserIds: [],
+    })) as { id: string; current_epoch: number };
+    const pollMsg = (await alice.dispatch("poll_create", {
+      conversationId: conv.id,
+      question: "Ship?",
+      options: ["Yes", "No"],
+      allowMultiple: false,
+    })) as { id: string };
+
+    const closed = (await alice.dispatch("poll_close", {
+      conversationId: conv.id,
+      messageId: pollMsg.id,
+    })) as { is_closed: boolean; closed_by_id: string | null; closed_at: string | null };
+
+    expect(closed.is_closed).toBe(true);
+    expect(closed.closed_by_id).toBe(aliceProf.id);
+    expect(closed.closed_at).toBeTruthy();
+
+    const closureRow = mock.db.pollClosures.find((c) => c.message_id === pollMsg.id)!;
+    expect(closureRow).toBeDefined();
+    expect(closureRow.signature.length).toBe(64);
+    expect(closureRow.signature.some((b) => b !== 0)).toBe(true);
+
+    const aliceDbProfile = mock.db.profiles.get(aliceProf.id)!;
+    expect(
+      wasmPkg.verify_poll_close(
+        conv.id,
+        pollMsg.id,
+        aliceProf.id,
+        closureRow.epoch,
+        aliceDbProfile.public_sign_key,
+        closureRow.signature
+      )
+    ).toBe(true);
+  });
+
+  it("fails closed when server returns invalid, zero, wrong-epoch, or wrong-signer poll_closures", async () => {
+    const alice = makeRuntime(mock.fetchImpl, aliceVault);
+    const bob = makeRuntime(mock.fetchImpl, bobVault);
+
+    const aliceProf = (await alice.dispatch("auth_register", {
+      username: "alice",
+      password: "pw1",
+      displayName: "Alice",
+    })) as { id: string };
+    await bob.dispatch("auth_register", {
+      username: "bob",
+      password: "pw2",
+      displayName: "Bob",
+    });
+    const bobKeys = bob.getRawKeysForTest()!;
+    const conv = (await alice.dispatch("conversation_create_group", {
+      name: "Adversarial Poll",
+      memberUserIds: [],
+    })) as { id: string; current_epoch: number };
+    const pollMsg = (await alice.dispatch("poll_create", {
+      conversationId: conv.id,
+      question: "Safe?",
+      options: ["A", "B"],
+      allowMultiple: false,
+    })) as { id: string };
+
+    const aliceKeys = alice.getRawKeysForTest()!;
+
+    // Case 1: 64 all-zero bytes signature
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: new Uint8Array(64),
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    let list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    let poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+
+    // Case 2: wrong-epoch signature (signed for epoch 2, row claims epoch 1)
+    const wrongEpochSig = wasmPkg.sign_poll_close(
+      conv.id,
+      pollMsg.id,
+      aliceProf.id,
+      2,
+      aliceKeys.ed25519Priv
+    );
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: wrongEpochSig,
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+
+    // Case 3: another user's signature (signed by Bob, row claims closed_by Alice)
+    const wrongSignerSig = wasmPkg.sign_poll_close(
+      conv.id,
+      pollMsg.id,
+      aliceProf.id,
+      1,
+      bobKeys.ed25519Priv
+    );
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: wrongSignerSig,
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+  });
 });
