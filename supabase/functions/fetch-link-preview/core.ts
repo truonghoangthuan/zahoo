@@ -55,9 +55,33 @@ function jsonResponse(
   });
 }
 
+function readChunkWithAbort(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array> | "aborted"> {
+  if (signal.aborted) {
+    return Promise.resolve("aborted");
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve("aborted");
+    signal.addEventListener("abort", onAbort, { once: true });
+    reader.read().then(
+      (result) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function readBodyCapped(
   resp: Response,
   maxBytes: number,
+  signal: AbortSignal,
   deadlineMs: number,
   now: () => number,
 ): Promise<Uint8Array | null> {
@@ -73,9 +97,17 @@ async function readBodyCapped(
 
   try {
     while (total < maxBytes) {
-      if (deadlineMs - now() <= 0) break;
-      const { done, value } = await reader.read();
-      if (done) break;
+      if (signal.aborted || deadlineMs - now() <= 0) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      const next = await readChunkWithAbort(reader, signal);
+      if (next === "aborted") {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      if (next.done) break;
+      const value = next.value;
       if (!value || value.byteLength === 0) continue;
       const remaining = maxBytes - total;
       const slice =
@@ -93,6 +125,7 @@ async function readBodyCapped(
     reader.releaseLock();
   }
 
+  if (total === 0) return null;
   const out = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -135,52 +168,65 @@ async function fetchPreviewSafe(
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), fetchRemaining);
-    let resp: Response;
     try {
-      resp = await deps.fetch(currentUrl.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          Accept: "text/html,application/xhtml+xml",
-          "User-Agent": "ZahooLinkPreview/1.0",
-        },
-      });
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (REDIRECT_STATUSES.has(resp.status)) {
-      if (hop === MAX_REDIRECTS) return null;
-      const location = resp.headers.get("Location");
-      if (!location) return null;
-      let nextUrl: URL;
+      let resp: Response;
       try {
-        nextUrl = new URL(location, currentUrl);
+        resp = await deps.fetch(currentUrl.toString(), {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers: {
+            Accept: "text/html,application/xhtml+xml",
+            "User-Agent": "ZahooLinkPreview/1.0",
+          },
+        });
       } catch {
         return null;
       }
-      currentUrl = validatePreviewUrl(nextUrl.toString());
-      if (!currentUrl) return null;
-      continue;
+
+      if (REDIRECT_STATUSES.has(resp.status)) {
+        await resp.body?.cancel().catch(() => {});
+        if (hop === MAX_REDIRECTS) return null;
+        const location = resp.headers.get("Location");
+        if (!location) return null;
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          return null;
+        }
+        currentUrl = validatePreviewUrl(nextUrl.toString());
+        if (!currentUrl) return null;
+        continue;
+      }
+
+      if (!resp.ok) {
+        await resp.body?.cancel().catch(() => {});
+        return null;
+      }
+
+      const contentType = (resp.headers.get("Content-Type") ?? "").toLowerCase();
+      if (
+        !contentType.includes("text/html") &&
+        !contentType.includes("application/xhtml+xml")
+      ) {
+        await resp.body?.cancel().catch(() => {});
+        return null;
+      }
+
+      const body = await readBodyCapped(
+        resp,
+        MAX_PREVIEW_BYTES,
+        controller.signal,
+        deadlineMs,
+        now,
+      );
+      if (!body) return null;
+
+      return parseHtmlLinkPreview(rawUrl.trim(), body);
+    } finally {
+      clearTimeout(timer);
     }
-
-    if (!resp.ok) return null;
-
-    const contentType = (resp.headers.get("Content-Type") ?? "").toLowerCase();
-    if (
-      !contentType.includes("text/html") &&
-      !contentType.includes("application/xhtml+xml")
-    ) {
-      return null;
-    }
-
-    const body = await readBodyCapped(resp, MAX_PREVIEW_BYTES, deadlineMs, now);
-    if (!body) return null;
-
-    return parseHtmlLinkPreview(rawUrl.trim(), body);
   }
 
   return null;

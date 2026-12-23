@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   handleFetchLinkPreview,
   MAX_REDIRECTS,
+  TOTAL_TIMEOUT_MS,
   type FetchLinkPreviewDeps,
 } from "./core.ts";
 import { MAX_PREVIEW_BYTES, parseHtmlLinkPreview } from "./html.ts";
@@ -309,6 +310,44 @@ describe("redirect hopping and bounds", () => {
     });
     expect(canceled).toBe(true);
     expect(pulledChunks).toBeLessThan(12);
+  });
+
+  it("aborts a slow-drip body stream that stalls past TOTAL_TIMEOUT_MS", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const stalledStream = new ReadableStream<Uint8Array>({
+        pull() {
+          // Never resolves, ignoring AbortSignal.
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          canceled = true;
+        },
+      });
+
+      const deps = makeDeps({
+        fetch: vi.fn(
+          async () =>
+            new Response(stalledStream, {
+              status: 200,
+              headers: { "Content-Type": "text/html" },
+            }),
+        ),
+      });
+
+      const promise = handleFetchLinkPreview(
+        makeReq({ url: "https://public.example.com/slow" }),
+        deps,
+      );
+      await vi.advanceTimersByTimeAsync(TOTAL_TIMEOUT_MS + 50);
+      const res = await promise;
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ preview: null });
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
