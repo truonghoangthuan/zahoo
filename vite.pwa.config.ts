@@ -37,6 +37,30 @@ function resolveSupabaseOrigins(rawUrl: string | undefined): {
   return { httpOrigin, wsOrigin };
 }
 
+const desktopClientPath = resolve(rootDir, "src/lib/client.ts").replace(/\\/g, "/");
+const desktopClientBase = resolve(rootDir, "src/lib/client").replace(/\\/g, "/");
+const pwaClientPath = resolve(rootDir, "src-pwa/pwa-client.ts");
+
+function pwaClientAliasPlugin(): Plugin {
+  return {
+    name: "zahoo-pwa-client-alias",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (!importer || source === pwaClientPath) return null;
+      const resolved = await this.resolve(source, importer, {
+        ...options,
+        skipSelf: true,
+      });
+      if (!resolved) return null;
+      const cleanId = resolved.id.split("?")[0]!.replace(/\\/g, "/");
+      if (cleanId === desktopClientPath || cleanId === desktopClientBase || cleanId === `${desktopClientBase}.tsx`) {
+        return pwaClientPath;
+      }
+      return null;
+    },
+  };
+}
+
 function pwaAssetsPlugin(): Plugin {
   const outDir = resolve(rootDir, "dist-pwa");
   return {
@@ -49,13 +73,7 @@ function pwaAssetsPlugin(): Plugin {
         copyFileSync(themeInitSrc, resolve(outDir, "theme-init.js"));
       }
 
-      // 2. Copy manifest.webmanifest to root.
-      const manifestSrc = resolve(rootDir, "src-pwa/manifest.webmanifest");
-      if (existsSync(manifestSrc)) {
-        copyFileSync(manifestSrc, resolve(outDir, "manifest.webmanifest"));
-      }
-
-      // 3. Substitute Supabase origins into _headers.
+      // 2. Substitute Supabase origins into _headers.
       const headersPath = resolve(outDir, "_headers");
       if (existsSync(headersPath)) {
         const { httpOrigin, wsOrigin } = resolveSupabaseOrigins(
@@ -70,7 +88,7 @@ function pwaAssetsPlugin(): Plugin {
         writeFileSync(headersPath, replaced, "utf8");
       }
 
-      // 4. Compile Service Worker to dist-pwa/sw.js.
+      // 3. Compile Service Worker to dist-pwa/sw.js.
       await esbuild({
         entryPoints: [resolve(rootDir, "src-pwa/sw.ts")],
         bundle: true,
@@ -89,21 +107,9 @@ function pwaAssetsPlugin(): Plugin {
 export default defineConfig({
   root: resolve(rootDir, "src-pwa"),
   publicDir: resolve(rootDir, "src-pwa/public"),
-  plugins: [react(), tailwindcss(), pwaAssetsPlugin()],
+  plugins: [pwaClientAliasPlugin(), react(), tailwindcss(), pwaAssetsPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
-  },
-  resolve: {
-    alias: [
-      {
-        find: /.*\/lib\/client(\.ts)?$/,
-        replacement: resolve(rootDir, "src-pwa/pwa-client.ts"),
-      },
-      {
-        find: "./client",
-        replacement: resolve(rootDir, "src-pwa/pwa-client.ts"),
-      },
-    ],
   },
   worker: {
     format: "es",
