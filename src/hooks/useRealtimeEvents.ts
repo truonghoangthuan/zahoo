@@ -61,6 +61,8 @@ interface UseRealtimeEventsOptions {
     muted_conversation_ids: string[];
     timed_mutes: Record<string, TimedMuteDto>;
     archived_conversation_ids: string[];
+    pinned_conversation_ids?: string[];
+    manually_unread_conversation_ids?: string[];
   }) => void;
   onMessagesExpired?: (payload: {
     conversation_id: string;

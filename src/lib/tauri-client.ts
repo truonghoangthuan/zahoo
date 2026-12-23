@@ -92,6 +92,8 @@ export const tauriClient = {
     conversationAlertModes?: Record<string, import("./types").ConversationAlertMode>;
     archivedConversationIds?: string[];
     timedMutes?: Record<string, import("./types").TimedMuteDto>;
+    pinnedConversationIds?: string[];
+    manuallyUnreadConversationIds?: string[];
   }) =>
     invoke<DesktopPreferencesDto>("preferences_update", {
       notificationPrivacy: opts.notificationPrivacy,
@@ -109,6 +111,8 @@ export const tauriClient = {
       conversationAlertModes: opts.conversationAlertModes,
       archivedConversationIds: opts.archivedConversationIds,
       timedMutes: opts.timedMutes,
+      pinnedConversationIds: opts.pinnedConversationIds,
+      manuallyUnreadConversationIds: opts.manuallyUnreadConversationIds,
     }),
 
   windowSetTheme: (dark: boolean) =>
@@ -681,6 +685,8 @@ export const tauriClient = {
       muted_conversation_ids: string[];
       timed_mutes: Record<string, import("./types").TimedMuteDto>;
       archived_conversation_ids: string[];
+      pinned_conversation_ids?: string[];
+      manually_unread_conversation_ids?: string[];
     }) => void
   ): Promise<UnlistenFn> =>
     listen("preferences:conversation_organization_updated", (e) =>
@@ -690,6 +696,8 @@ export const tauriClient = {
           muted_conversation_ids: string[];
           timed_mutes: Record<string, import("./types").TimedMuteDto>;
           archived_conversation_ids: string[];
+          pinned_conversation_ids?: string[];
+          manually_unread_conversation_ids?: string[];
         }
       )
     ),

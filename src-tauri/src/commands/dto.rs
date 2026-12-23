@@ -297,6 +297,10 @@ pub struct SessionRestoreDto {
     pub quick_send_emojis: HashMap<String, String>,
     #[serde(default)]
     pub quick_reaction_emojis: Vec<String>,
+    #[serde(default)]
+    pub pinned_conversation_ids: Vec<String>,
+    #[serde(default)]
+    pub manually_unread_conversation_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

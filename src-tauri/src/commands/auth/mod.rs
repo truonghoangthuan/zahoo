@@ -247,6 +247,10 @@ pub async fn auth_register_core(
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     };
     let emoji_prefs =
         crate::platform::dpapi::load_emoji_prefs_resilient(&state.session_path, profile.id);
@@ -345,6 +349,10 @@ async fn build_unlocked_session_and_persist(
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: loaded_phone_drop,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     };
     if let Some(ep) = emoji_prefs {
         dpapi_session.quick_send_emojis = ep.quick_send_emojis.clone();
@@ -480,6 +488,8 @@ fn unauthenticated_restore_dto() -> SessionRestoreDto {
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     }
 }
 
@@ -500,6 +510,8 @@ fn locked_restore_dto(username: String, display_name: String) -> SessionRestoreD
         contact_nicknames: HashMap::new(),
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     }
 }
 
@@ -555,6 +567,16 @@ fn unlocked_restore_dto(
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         quick_reaction_emojis: restored.quick_reaction_emojis.clone(),
+        pinned_conversation_ids: restored
+            .pinned_conversation_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        manually_unread_conversation_ids: restored
+            .manually_unread_conversation_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     }
 }
 
@@ -1013,6 +1035,7 @@ fn spawn_post_unlock_housekeeping<R: Runtime>(app: AppHandle<R>) {
         }
         refresh_taskbar_badge(&app, &state).await;
         let _ = super::outbox::outbox_flush_core(&state, Some(&app)).await;
+        super::realtime::sync_and_emit_user_state(&app, &state, uid).await;
     });
 }
 

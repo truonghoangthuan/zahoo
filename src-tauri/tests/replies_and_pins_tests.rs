@@ -745,6 +745,10 @@ async fn message_load_initial_and_pins_batch_in_three_waves_and_fail_closed() {
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     });
     state.profile_cache.insert(ProfileRow {
         id: uid,

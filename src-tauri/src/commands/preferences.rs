@@ -53,6 +53,8 @@ pub struct PreferencesUpdatePatch {
     pub conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     pub archived_conversation_ids: Option<Vec<String>>,
     pub timed_mutes: Option<HashMap<String, TimedMuteDto>>,
+    pub pinned_conversation_ids: Option<Vec<String>>,
+    pub manually_unread_conversation_ids: Option<Vec<String>>,
 }
 
 pub fn resolve_effective_alert_mode(
@@ -110,6 +112,16 @@ pub fn emit_conversation_organization_updated<R: Runtime>(
         .iter()
         .map(ToString::to_string)
         .collect();
+    let pinned: Vec<String> = sess
+        .pinned_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let manually_unread: Vec<String> = sess
+        .manually_unread_conversation_ids
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let _ = app.emit(
         "preferences:conversation_organization_updated",
         serde_json::json!({
@@ -117,6 +129,8 @@ pub fn emit_conversation_organization_updated<R: Runtime>(
             "muted_conversation_ids": muted,
             "timed_mutes": timed,
             "archived_conversation_ids": archived,
+            "pinned_conversation_ids": pinned,
+            "manually_unread_conversation_ids": manually_unread,
         }),
     );
 }
@@ -135,6 +149,8 @@ pub async fn reconcile_expired_timed_mutes(
 
     let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let changed_ref = std::sync::Arc::clone(&changed);
+    let expired_ids_arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Uuid>::new()));
+    let expired_ids_ref = std::sync::Arc::clone(&expired_ids_arc);
     let updated = state
         .mutate_session_if_dirty(user_id, move |cur| {
             let expired_cids: Vec<(Uuid, ConversationAlertMode)> = cur
@@ -147,15 +163,26 @@ pub async fn reconcile_expired_timed_mutes(
                 return false;
             }
             changed_ref.store(true, Ordering::SeqCst);
+            let prev_timed = cur.timed_mutes.clone();
+            let prev_modes = cur.conversation_alert_modes.clone();
+            let mut ids = Vec::with_capacity(expired_cids.len());
             for (cid, prev_mode) in expired_cids {
                 cur.timed_mutes.remove(&cid);
                 cur.conversation_alert_modes.insert(cid, prev_mode);
+                ids.push(cid);
             }
             cur.muted_conversation_ids = cur
                 .conversation_alert_modes
                 .iter()
                 .filter_map(|(cid, m)| (*m == ConversationAlertMode::Muted).then_some(*cid))
                 .collect();
+            super::user_state_sync::record_timed_mutes_diff(cur, &prev_timed, &cur.timed_mutes.clone());
+            super::user_state_sync::record_alert_modes_diff(
+                cur,
+                &prev_modes,
+                &cur.conversation_alert_modes.clone(),
+            );
+            *expired_ids_ref.lock().expect("expired_ids lock") = ids;
             true
         })
         .await?;
@@ -177,6 +204,10 @@ pub async fn reconcile_expired_timed_mutes(
             .timed_mutes_by_user
             .insert(user_id, s.timed_mutes.clone());
         let _ = save_preferences_to_path(&state.preferences_path, &prefs);
+    }
+    let expired_ids = expired_ids_arc.lock().expect("expired_ids lock").clone();
+    for cid in expired_ids {
+        super::user_state_sync::project_conversation_push_mute(state, user_id, cid).await;
     }
     Ok(true)
 }
@@ -219,19 +250,32 @@ pub async fn preferences_update_extended_core(
             None
         };
 
-    let parsed_archived: Option<Vec<Uuid>> = if let Some(raw_archived) = patch.archived_conversation_ids {
-        let mut list = Vec::with_capacity(raw_archived.len());
-        for raw_cid in raw_archived {
+    let parse_uuid_list = |raw: Option<Vec<String>>, err_msg: &'static str| -> Result<Option<Vec<Uuid>>, AppError> {
+        let Some(raw_list) = raw else {
+            return Ok(None);
+        };
+        let mut list = Vec::with_capacity(raw_list.len());
+        for raw_cid in raw_list {
             let cid = Uuid::parse_str(raw_cid.trim())
-                .map_err(|_| AppError::new("INVALID_ID", "Invalid conversation ID"))?;
+                .map_err(|_| AppError::new("INVALID_ID", err_msg))?;
             if !list.contains(&cid) {
                 list.push(cid);
             }
         }
-        Some(list)
-    } else {
-        None
+        Ok(Some(list))
     };
+
+    let parsed_archived = parse_uuid_list(patch.archived_conversation_ids, "Invalid conversation ID")?;
+    let parsed_pinned = parse_uuid_list(patch.pinned_conversation_ids, "Invalid conversation ID")?;
+    let parsed_manual_unread = parse_uuid_list(
+        patch.manually_unread_conversation_ids,
+        "Invalid conversation ID",
+    )?;
+    let privacy_changed = patch.send_read_receipts.is_some()
+        || patch.show_typing_indicators.is_some()
+        || patch.generate_link_previews.is_some()
+        || patch.share_last_active.is_some();
+    let mut push_mute_cids = std::collections::HashSet::<Uuid>::new();
 
     let updated_prefs = {
         let _file_guard = state
@@ -329,6 +373,12 @@ pub async fn preferences_update_extended_core(
                 save_preferences_to_path(&state.preferences_path, &prefs)
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
+            for cid in sess.conversation_alert_modes.keys() {
+                push_mute_cids.insert(*cid);
+            }
+            for cid in parsed_modes.keys() {
+                push_mute_cids.insert(*cid);
+            }
             state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
                     if cur.conversation_alert_modes == parsed_modes
@@ -336,8 +386,14 @@ pub async fn preferences_update_extended_core(
                     {
                         return false;
                     }
-                    cur.conversation_alert_modes = parsed_modes;
+                    let prev_modes = cur.conversation_alert_modes.clone();
+                    cur.conversation_alert_modes = parsed_modes.clone();
                     cur.muted_conversation_ids = parsed_muted;
+                    super::user_state_sync::record_alert_modes_diff(
+                        cur,
+                        &prev_modes,
+                        &parsed_modes,
+                    );
                     true
                 })
                 .await?;
@@ -352,8 +408,15 @@ pub async fn preferences_update_extended_core(
             }
         }
         if let Ok(sess) = state.active_session() {
+            for cid in &sess.muted_conversation_ids {
+                push_mute_cids.insert(*cid);
+            }
+            for cid in &parsed_muted {
+                push_mute_cids.insert(*cid);
+            }
             let updated_session = state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
+                    let prev_modes = cur.conversation_alert_modes.clone();
                     let mut next_modes = cur.conversation_alert_modes.clone();
                     for (_, m) in next_modes.iter_mut() {
                         if *m == ConversationAlertMode::Muted {
@@ -369,7 +432,8 @@ pub async fn preferences_update_extended_core(
                         return false;
                     }
                     cur.muted_conversation_ids = parsed_muted;
-                    cur.conversation_alert_modes = next_modes;
+                    cur.conversation_alert_modes = next_modes.clone();
+                    super::user_state_sync::record_alert_modes_diff(cur, &prev_modes, &next_modes);
                     true
                 })
                 .await?;
@@ -389,10 +453,23 @@ pub async fn preferences_update_extended_core(
     }
 
     if let Ok(sess) = state.active_session() {
-        if parsed_archived.is_some() || parsed_timed_mutes.is_some() {
+        if let Some(ref tm) = parsed_timed_mutes {
+            for cid in sess.timed_mutes.keys() {
+                push_mute_cids.insert(*cid);
+            }
+            for cid in tm.keys() {
+                push_mute_cids.insert(*cid);
+            }
+        }
+        if parsed_archived.is_some()
+            || parsed_timed_mutes.is_some()
+            || parsed_pinned.is_some()
+            || parsed_manual_unread.is_some()
+            || privacy_changed
+        {
             let archived_for_prefs = parsed_archived.clone();
             let timed_for_prefs = parsed_timed_mutes.clone();
-            {
+            if archived_for_prefs.is_some() || timed_for_prefs.is_some() {
                 let _file_guard = state
                     .preferences_file_lock
                     .lock()
@@ -407,24 +484,71 @@ pub async fn preferences_update_extended_core(
                 save_preferences_to_path(&state.preferences_path, &prefs)
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
+            let prefs_for_snap = updated_prefs.clone();
             state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
                     let mut dirty = false;
+                    let now = Utc::now();
                     if let Some(arch) = parsed_archived {
                         if cur.archived_conversation_ids != arch {
-                            cur.archived_conversation_ids = arch;
+                            let prev = cur.archived_conversation_ids.clone();
+                            cur.archived_conversation_ids = arch.clone();
+                            let snap = super::user_state_sync::ensure_snapshot_mut(cur);
+                            super::user_state_sync::record_bool_set_diff(
+                                &mut snap.archived_conversations,
+                                &prev,
+                                &arch,
+                                now,
+                            );
+                            dirty = true;
+                        }
+                    }
+                    if let Some(pinned) = parsed_pinned {
+                        if cur.pinned_conversation_ids != pinned {
+                            let prev = cur.pinned_conversation_ids.clone();
+                            cur.pinned_conversation_ids = pinned.clone();
+                            let snap = super::user_state_sync::ensure_snapshot_mut(cur);
+                            super::user_state_sync::record_bool_set_diff(
+                                &mut snap.pinned_conversations,
+                                &prev,
+                                &pinned,
+                                now,
+                            );
+                            dirty = true;
+                        }
+                    }
+                    if let Some(manual_unread) = parsed_manual_unread {
+                        if cur.manually_unread_conversation_ids != manual_unread {
+                            let prev = cur.manually_unread_conversation_ids.clone();
+                            cur.manually_unread_conversation_ids = manual_unread.clone();
+                            let snap = super::user_state_sync::ensure_snapshot_mut(cur);
+                            super::user_state_sync::record_bool_set_diff(
+                                &mut snap.manually_unread_conversations,
+                                &prev,
+                                &manual_unread,
+                                now,
+                            );
                             dirty = true;
                         }
                     }
                     if let Some(tm) = parsed_timed_mutes {
                         if cur.timed_mutes != tm {
-                            cur.timed_mutes = tm;
+                            let prev = cur.timed_mutes.clone();
+                            cur.timed_mutes = tm.clone();
+                            super::user_state_sync::record_timed_mutes_diff(cur, &prev, &tm);
                             dirty = true;
                         }
+                    }
+                    if privacy_changed {
+                        super::user_state_sync::record_privacy_prefs(cur, &prefs_for_snap);
+                        dirty = true;
                     }
                     dirty
                 })
                 .await?;
+        }
+        for cid in push_mute_cids {
+            super::user_state_sync::project_conversation_push_mute(state, sess.user_id, cid).await;
         }
     }
 
@@ -488,7 +612,19 @@ pub async fn preferences_update<R: Runtime>(
     conversation_alert_modes: Option<HashMap<String, ConversationAlertMode>>,
     archived_conversation_ids: Option<Vec<String>>,
     timed_mutes: Option<HashMap<String, TimedMuteDto>>,
+    pinned_conversation_ids: Option<Vec<String>>,
+    manually_unread_conversation_ids: Option<Vec<String>>,
 ) -> Result<DesktopPreferencesDto, AppError> {
+    let should_sync = send_read_receipts.is_some()
+        || show_typing_indicators.is_some()
+        || generate_link_previews.is_some()
+        || share_last_active.is_some()
+        || muted_conversation_ids.is_some()
+        || conversation_alert_modes.is_some()
+        || archived_conversation_ids.is_some()
+        || timed_mutes.is_some()
+        || pinned_conversation_ids.is_some()
+        || manually_unread_conversation_ids.is_some();
     let dto = preferences_update_extended_core(
         &state,
         PreferencesUpdatePatch {
@@ -507,10 +643,21 @@ pub async fn preferences_update<R: Runtime>(
             conversation_alert_modes,
             archived_conversation_ids,
             timed_mutes,
+            pinned_conversation_ids,
+            manually_unread_conversation_ids,
         },
     )
     .await?;
     refresh_taskbar_badge(&app, &state).await;
+    if should_sync {
+        if let Some(uid) = state.unlocked_user_id() {
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let st = app_clone.state::<AppState>();
+                super::user_state_sync::sync_user_state_best_effort(&st, uid).await;
+            });
+        }
+    }
     Ok(dto)
 }
 
@@ -686,10 +833,18 @@ pub async fn conversation_quick_emoji_set_core(
                     if cur.quick_send_emojis.get(&cid) == Some(&val) {
                         return false;
                     }
-                    cur.quick_send_emojis.insert(cid, val);
+                    cur.quick_send_emojis.insert(cid, val.clone());
+                    super::user_state_sync::record_quick_send_emoji(cur, cid, Some(val));
                     true
                 }
-                None => cur.quick_send_emojis.remove(&cid).is_some(),
+                None => {
+                    if cur.quick_send_emojis.remove(&cid).is_some() {
+                        super::user_state_sync::record_quick_send_emoji(cur, cid, None);
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
         })
         .await?;
@@ -742,7 +897,8 @@ pub async fn quick_reactions_set_core(
             if cur.quick_reaction_emojis == next_list {
                 return false;
             }
-            cur.quick_reaction_emojis = next_list;
+            cur.quick_reaction_emojis = next_list.clone();
+            super::user_state_sync::record_quick_reaction_emojis(cur, next_list);
             true
         })
         .await?;
@@ -763,6 +919,13 @@ pub async fn conversation_quick_emoji_set<R: Runtime>(
 ) -> Result<super::EmojiPreferencesDto, AppError> {
     let dto = conversation_quick_emoji_set_core(&state, &conversation_id, emoji).await?;
     let _ = app.emit("preferences:emoji_preferences_updated", &dto);
+    if let Some(uid) = state.unlocked_user_id() {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let st = app_clone.state::<AppState>();
+            super::user_state_sync::sync_user_state_best_effort(&st, uid).await;
+        });
+    }
     Ok(dto)
 }
 
@@ -774,5 +937,12 @@ pub async fn quick_reactions_set<R: Runtime>(
 ) -> Result<super::EmojiPreferencesDto, AppError> {
     let dto = quick_reactions_set_core(&state, emojis).await?;
     let _ = app.emit("preferences:emoji_preferences_updated", &dto);
+    if let Some(uid) = state.unlocked_user_id() {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let st = app_clone.state::<AppState>();
+            super::user_state_sync::sync_user_state_best_effort(&st, uid).await;
+        });
+    }
     Ok(dto)
 }

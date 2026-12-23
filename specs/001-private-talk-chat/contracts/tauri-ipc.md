@@ -182,3 +182,9 @@
 
 - **Bug Reporting**:
   - `bug_report_submit(title: string, description: string) -> BugReportSubmittedDto` (`{ submitted_at: string }`): requires active unlocked session (`NOT_AUTHENTICATED` / `SESSION_LOCKED` fail closed), trims and validates `title` (3–120 chars) and `description` (10–4000 chars) returning `VALIDATION_ERROR`, attaches `CARGO_PKG_VERSION` and `os/arch` in Rust, enforces 10/hour/user rate limit (`RATE_LIMITED`), and logs only non-sensitive metadata (`bug_report_submitted`).
+
+- **E2EE User-State Sync & Opaque Push Projection (`feat-mobile-pwa-part1`)**:
+  - `preferences_update` accepts optional `pinnedConversationIds?: string[]` and `manuallyUnreadConversationIds?: string[]`, persisted in DPAPI `DpapiProtectedSession` and synced via `user_encrypted_state`.
+  - `SessionRestoreDto` and `preferences:conversation_organization_updated` include `pinned_conversation_ids` and `manually_unread_conversation_ids` (empty arrays when locked or unauthenticated).
+  - Indefinite DND sentinel: when `AvailabilityStatus::Dnd` is enabled without an explicit `expires_at`, `push_user_settings.dnd_until` is projected as `9999-12-31T23:59:59Z` (`253_402_300_799` Unix epoch seconds) so background push senders can compare `dnd_until > now()`.
+  - `push_muted_conversations` stores `(user_id, conversation_id, muted_until)` only: `Muted` and `MentionsOnly` upsert `muted_until = null`, timed mutes upsert `muted_until = <expiry>`, and restoring `All` with no active timed mute deletes the row.

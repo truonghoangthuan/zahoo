@@ -123,6 +123,10 @@ fn setup_test_state() -> (tempfile::TempDir, AppState, Uuid, Uuid, IdentityKeyPa
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     });
 
     let ek = *epoch_key;
@@ -538,6 +542,10 @@ async fn group_avatar_and_topic_enforce_membership_rekey_and_storage_rls() {
             quick_send_emojis: HashMap::new(),
             quick_reaction_emojis: Vec::new(),
             phone_drop_pairing: None,
+            synced_state_version: 0,
+            synced_state_snapshot: None,
+            pinned_conversation_ids: Vec::new(),
+            manually_unread_conversation_ids: Vec::new(),
         });
     }
 

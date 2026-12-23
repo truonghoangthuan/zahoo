@@ -168,6 +168,14 @@ pub struct DpapiProtectedSession {
     pub quick_reaction_emojis: Vec<String>,
     #[serde(default)]
     pub phone_drop_pairing: Option<PersistedPhoneDropPairing>,
+    #[serde(default)]
+    pub synced_state_version: u64,
+    #[serde(default)]
+    pub synced_state_snapshot: Option<crate::crypto::user_state::SyncedUserStateV1>,
+    #[serde(default)]
+    pub pinned_conversation_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub manually_unread_conversation_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +301,42 @@ impl Drop for DpapiProtectedSession {
             pairing.key.zeroize();
             pairing.drop_base_url.zeroize();
         }
+        self.synced_state_version = 0;
+        if let Some(ref mut snap) = self.synced_state_snapshot {
+            for entry in snap.bookmarks.values_mut() {
+                if let Some(ref mut b) = entry.value {
+                    b.sender_display_name.zeroize();
+                    if let Some(ref mut p) = b.text_preview {
+                        p.zeroize();
+                    }
+                    if let Some(ref mut f) = b.attachment_file_name {
+                        f.zeroize();
+                    }
+                }
+            }
+            snap.bookmarks.clear();
+            for entry in snap.contact_nicknames.values_mut() {
+                if let Some(ref mut n) = entry.value {
+                    n.zeroize();
+                }
+            }
+            snap.contact_nicknames.clear();
+            for entry in snap.quick_send_emojis.values_mut() {
+                if let Some(ref mut e) = entry.value {
+                    e.zeroize();
+                }
+            }
+            snap.quick_send_emojis.clear();
+            if let Some(ref mut list) = snap.quick_reaction_emojis.value {
+                for e in list.iter_mut() {
+                    e.zeroize();
+                }
+                list.clear();
+            }
+        }
+        self.synced_state_snapshot = None;
+        self.pinned_conversation_ids.clear();
+        self.manually_unread_conversation_ids.clear();
     }
 }
 

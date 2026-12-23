@@ -311,6 +311,38 @@ pub struct BugReportRow {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserEncryptedStateRow {
+    pub user_id: Uuid,
+    pub version: u64,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserStateUpsertResult {
+    pub applied: bool,
+    pub version: u64,
+    pub row: Option<UserEncryptedStateRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushMutedConversationRow {
+    pub user_id: Uuid,
+    pub conversation_id: Uuid,
+    pub muted_until: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushUserSettingsRow {
+    pub user_id: Uuid,
+    pub dnd_until: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// In-memory store backing local/offline mode and integration tests when no live Supabase URL is configured.
 #[derive(Default)]
 pub struct LocalLoopbackStore {
@@ -334,6 +366,9 @@ pub struct LocalLoopbackStore {
     pub phone_drop_channels: HashMap<Uuid, PhoneDropChannelRow>,
     pub phone_drop_items: Vec<PhoneDropItemRow>,
     pub bug_reports: Vec<BugReportRow>,
+    pub user_encrypted_states: HashMap<Uuid, UserEncryptedStateRow>,
+    pub push_muted_conversations: HashMap<(Uuid, Uuid), PushMutedConversationRow>,
+    pub push_user_settings: HashMap<Uuid, PushUserSettingsRow>,
 }
 
 impl LocalLoopbackStore {

@@ -231,6 +231,7 @@ pub async fn presence_set_status_with_expiry_core(
     state
         .realtime
         .set_local_presence(sess.user_id, availability, sanitized_note.clone());
+    super::user_state_sync::project_push_dnd(state, sess.user_id, availability, parsed_expiry).await;
 
     Ok(PresenceInfoDto {
         availability,
@@ -272,6 +273,8 @@ pub async fn reconcile_expired_status(
         state
             .realtime
             .set_local_presence(user_id, AvailabilityStatus::Available, None);
+        super::user_state_sync::project_push_dnd(state, user_id, AvailabilityStatus::Available, None)
+            .await;
         return Ok(true);
     }
     Ok(false)
@@ -823,6 +826,65 @@ async fn handle_realtime_membership_change<R: Runtime>(
     }
 }
 
+pub async fn sync_and_emit_user_state<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    user_id: Uuid,
+) {
+    if super::user_state_sync::sync_user_state_now(state, user_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(sess) = state.active_session() {
+        if sess.user_id == user_id && !sess.is_locked {
+            super::emit_conversation_organization_updated(app, &sess);
+            let nicknames: HashMap<String, String> = sess
+                .contact_nicknames
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect();
+            let _ = app.emit(
+                "preferences:contact_nicknames_updated",
+                serde_json::json!({ "contact_nicknames": nicknames }),
+            );
+            let emoji_dto = super::EmojiPreferencesDto {
+                quick_send_emojis: sess
+                    .quick_send_emojis
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect(),
+                quick_reaction_emojis: sess.quick_reaction_emojis.clone(),
+            };
+            let _ = app.emit("preferences:emoji_preferences_updated", &emoji_dto);
+            schedule_taskbar_badge_refresh(app.clone());
+        }
+    }
+}
+
+async fn handle_realtime_user_state_change<R: Runtime>(
+    app: AppHandle<R>,
+    val: serde_json::Value,
+    current_user: Uuid,
+) {
+    let st = app.state::<AppState>();
+    let remote_version = val
+        .pointer("/payload/data/record/version")
+        .and_then(|v| v.as_u64());
+    if let Ok(sess) = st.active_session() {
+        if sess.user_id != current_user || sess.is_locked {
+            return;
+        }
+        if remote_version == Some(sess.synced_state_version) {
+            return;
+        }
+    } else {
+        return;
+    }
+    sync_and_emit_user_state(&app, &st, current_user).await;
+}
+
 async fn handle_realtime_phone_drop_change<R: Runtime>(
     app: AppHandle<R>,
     val: serde_json::Value,
@@ -1085,6 +1147,13 @@ pub fn connect_realtime_for_session<R: Runtime>(
                         "phone_drop_items" | "phone_drop_channels" => {
                             tauri::async_runtime::spawn(handle_realtime_phone_drop_change(
                                 app_clone, val,
+                            ));
+                        }
+                        "user_encrypted_state" => {
+                            tauri::async_runtime::spawn(handle_realtime_user_state_change(
+                                app_clone,
+                                val,
+                                current_user,
                             ));
                         }
                         _ => {}

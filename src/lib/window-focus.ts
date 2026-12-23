@@ -27,6 +27,8 @@ interface HydratedSessionSetters {
   setQuickReactionEmojis: (emojis: string[]) => void;
   setBookmarkedMessageIds: (ids: Set<string>) => void;
   setArchivedConversationIds: (ids: string[]) => void;
+  setPinnedConversationIds?: (ids: string[]) => void;
+  setManuallyUnreadConversationIds?: (ids: string[]) => void;
   setTimedMutes: (mutes: Record<string, TimedMuteDto>) => void;
   hydrateAlertModes: (
     userId: string,
@@ -49,6 +51,12 @@ export function applyHydratedSessionRestore(
   setters.setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
   setters.setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
   setters.setArchivedConversationIds(restored.archived_conversation_ids ?? []);
+  if (restored.pinned_conversation_ids) {
+    setters.setPinnedConversationIds?.(restored.pinned_conversation_ids);
+  }
+  if (restored.manually_unread_conversation_ids) {
+    setters.setManuallyUnreadConversationIds?.(restored.manually_unread_conversation_ids);
+  }
   setters.setTimedMutes(restored.timed_mutes ?? {});
   setters.hydrateAlertModes(
     profile.id,
