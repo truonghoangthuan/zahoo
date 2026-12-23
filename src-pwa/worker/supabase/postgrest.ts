@@ -1932,6 +1932,7 @@ export class SupabasePostgrestClient {
       throw new SupabaseError("NETWORK_ERROR");
     });
     if (!text.trim()) return null;
-    return parseJson<LinkPreviewDto>(text);
+    const envelope = parseJson<{ preview?: LinkPreviewDto | null }>(text);
+    return envelope.preview ?? null;
   }
 }

@@ -1,4 +1,4 @@
-import type { AttachmentKind } from "../../src/lib/types";
+import type { AttachmentKind, LinkPreviewDto } from "../../src/lib/types";
 import { zeroizeBytes } from "./crypto-bridge";
 import type { PwaVault } from "./vault";
 
@@ -13,6 +13,7 @@ export interface OutboxItemRecord {
   attachment_kind: AttachmentKind | null;
   reply_to_message_id: string | null;
   reply_quote_text: string | null;
+  link_preview?: LinkPreviewDto | null;
   attachment_is_spoiler: boolean;
   status: Exclude<OutboxStatus, "delivered">;
   error_message: string | null;
@@ -29,6 +30,7 @@ export interface OutboxEnqueueInput {
   attachment_bytes?: Uint8Array | null;
   reply_to_message_id?: string | null;
   reply_quote_text?: string | null;
+  link_preview?: LinkPreviewDto | null;
   attachment_is_spoiler?: boolean;
 }
 
@@ -98,6 +100,7 @@ export class WorkerOutbox {
       attachment_kind: input.attachment_kind ?? null,
       reply_to_message_id: input.reply_to_message_id ?? null,
       reply_quote_text: input.reply_quote_text ?? null,
+      link_preview: input.link_preview ?? null,
       attachment_is_spoiler: input.attachment_is_spoiler ?? false,
       status: "queued",
       error_message: null,
@@ -122,10 +125,10 @@ export class WorkerOutbox {
     });
   }
 
-  private async sendSingle(item: OutboxItemRecord): Promise<void> {
+  private async sendSingle(item: OutboxItemRecord): Promise<OutboxItemRecord | null> {
     const items = await this.list();
     const idx = items.findIndex((i) => i.client_id === item.client_id);
-    if (idx === -1) return;
+    if (idx === -1) return null;
 
     const current = items[idx];
     const hasAttachmentMeta = Boolean(current.attachment_file_name || current.attachment_mime_type);
@@ -162,6 +165,7 @@ export class WorkerOutbox {
       const after = (await this.list()).filter((i) => i.client_id !== item.client_id);
       await this.saveItems(after);
       this.opts.onStatusChange?.(sendingItem, "delivered");
+      return sendingItem;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to send message";
       const failedItem: OutboxItemRecord = {
@@ -203,12 +207,12 @@ export class WorkerOutbox {
     });
   }
 
-  retry(clientId: string): Promise<void> {
+  retry(clientId: string): Promise<OutboxItemRecord | null> {
     return this.runSerialized(async () => {
       const items = await this.list();
       const target = items.find((i) => i.client_id === clientId);
-      if (!target) return;
-      await this.sendSingle(target);
+      if (!target) return null;
+      return await this.sendSingle(target);
     });
   }
 

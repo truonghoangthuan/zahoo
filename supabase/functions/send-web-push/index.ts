@@ -114,11 +114,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       },
     });
-  } catch (err) {
-    console.error(
-      "send-web-push error:",
-      err instanceof Error ? err.message : "unknown_error",
-    );
+  } catch {
+    console.error("send-web-push error: internal_error");
     return new Response(JSON.stringify({ error: "internal_error" }), {
       status: 500,
       headers: { "Content-Type": "application/json" },

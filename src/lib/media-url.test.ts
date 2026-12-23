@@ -12,6 +12,8 @@ import {
 describe("isZahooMediaUri", () => {
   it("matches privatetalk-media and zahoo-media URIs", () => {
     expect(isZahooMediaUri("privatetalk-media://localhost/c1/m1")).toBe(true);
+    expect(isZahooMediaUri("zahoo-media://chat/c1/m1")).toBe(true);
+    expect(isZahooMediaUri("zahoo-media://avatar/u1/avatar.png")).toBe(true);
     expect(isZahooMediaUri("http://privatetalk-media.localhost/c1/m1")).toBe(true);
     expect(isZahooMediaUri("https://privatetalk-media.localhost/c1/m1")).toBe(true);
     expect(isZahooMediaUri("https://example.com/image.png")).toBe(false);
@@ -136,5 +138,16 @@ describe("BrowserMediaCache", () => {
     expect(cache.get("privatetalk-media://localhost/c1/big.png")).toBe(c1LargeImage);
     expect(cache.get("privatetalk-media://localhost/c2/other.mp4")).toBe(c2LargeVideo);
     expect(cache.stats().entries).toBe(3);
+  });
+
+  it("returns a live uncached blob URL when a single entry exceeds maxBytes", () => {
+    const cache = new BrowserMediaCache({
+      maxEntries: 4,
+      maxBytes: 100,
+    });
+    const url = cache.put("zahoo-media://chat/c1/huge", new Uint8Array(250), "video/mp4", "c1");
+    expect(url).toBe("blob:test/1");
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(cache.stats()).toEqual({ entries: 0, bytes: 0 });
   });
 });

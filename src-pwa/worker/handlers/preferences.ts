@@ -136,6 +136,7 @@ export async function handleConversationQuickEmojiSet(
 ): Promise<EmojiPreferencesDto> {
   const { session } = state.requireUnlockedSession();
   await state.sync.recordQuickSendEmoji(params.conversationId, params.emoji);
+  await state.reloadSyncFields();
   const dto: EmojiPreferencesDto = {
     quick_send_emojis: params.emoji ? { [params.conversationId]: params.emoji } : {},
     quick_reaction_emojis:
@@ -156,6 +157,7 @@ export async function handleQuickReactionsSet(
   session.quick_reaction_emojis = next;
   await state.vault.saveSession(session);
   await state.sync.recordQuickReactionEmojis(next);
+  await state.reloadSyncFields();
   const dto: EmojiPreferencesDto = {
     quick_send_emojis: {},
     quick_reaction_emojis: next,

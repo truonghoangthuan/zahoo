@@ -50,6 +50,10 @@ export class BrowserMediaCache {
     const blob = new Blob([bytes as BlobPart], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const size = bytes.byteLength;
+    if (size > this.maxBytes) {
+      // Do not insert oversized single entries that would be evicted and revoked immediately.
+      return url;
+    }
     this.entries.set(uri, { url, bytes: size, mimeType, conversationId });
     this.totalBytes += size;
     this.evictIfNeeded();
@@ -109,6 +113,7 @@ export function isZahooMediaUri(url: string | null | undefined): boolean {
   if (!url) return false;
   return (
     url.startsWith("privatetalk-media://") ||
+    url.startsWith("zahoo-media://") ||
     url.startsWith("http://privatetalk-media.localhost/") ||
     url.startsWith("https://privatetalk-media.localhost/")
   );

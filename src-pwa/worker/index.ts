@@ -116,6 +116,7 @@ export class WorkerRuntime {
         text: item.text ?? undefined,
         replyToMessageId: item.reply_to_message_id ?? undefined,
         replyQuoteText: item.reply_quote_text,
+        linkPreview: item.link_preview ?? null,
         attachmentIsSpoiler: item.attachment_is_spoiler,
       });
       this.state.emit("outbox:delivered", { client_id: item.client_id, message: dto });
@@ -295,8 +296,7 @@ export class WorkerRuntime {
         await this.state.outbox.flush();
         return;
       case "outbox_retry":
-        await this.state.outbox.retry(String(p.clientId ?? ""));
-        return;
+        return this.state.outbox.retry(String(p.clientId ?? ""));
       case "outbox_cancel":
         await this.state.outbox.cancel(String(p.clientId ?? ""));
         return;

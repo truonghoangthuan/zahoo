@@ -394,19 +394,34 @@ export async function hydrateMessages(
       text: typeof env.text === "string" ? env.text : null,
       attachment,
       reply_to: replyId
-        ? {
-            message_id: replyId,
-            sender_id: byId.get(replyId)?.sender_id ?? "",
-            sender_display_name:
-              profiles.get(byId.get(replyId)?.sender_id ?? "")?.display_name ?? "",
-            status: "verified",
-            text: typeof env.reply_quote_text === "string" ? env.reply_quote_text : null,
-            quoted_text:
-              typeof env.reply_quote_text === "string" ? env.reply_quote_text : null,
-            has_attachment: false,
-            attachment_mime: null,
-            is_edited: false,
-          }
+        ? (() => {
+            const target = byId.get(replyId);
+            if (!target) {
+              return {
+                message_id: replyId,
+                sender_id: "",
+                sender_display_name: "",
+                status: "verification_failed" as const,
+                text: null,
+                quoted_text: null,
+                has_attachment: false,
+                attachment_mime: null,
+                is_edited: false,
+              };
+            }
+            return {
+              message_id: replyId,
+              sender_id: target.sender_id,
+              sender_display_name: profiles.get(target.sender_id)?.display_name ?? "",
+              status: "verified" as const,
+              text: typeof env.reply_quote_text === "string" ? env.reply_quote_text : null,
+              quoted_text:
+                typeof env.reply_quote_text === "string" ? env.reply_quote_text : null,
+              has_attachment: false,
+              attachment_mime: null,
+              is_edited: false,
+            };
+          })()
         : null,
       is_forwarded: Boolean(env.is_forwarded),
       is_pinned: false,
@@ -724,6 +739,10 @@ export async function handleMessageForward(
       targetEk,
       ed25519Priv
     );
+    const expiresAt =
+      targetConv.disappearing_ttl_seconds && targetConv.disappearing_ttl_seconds > 0
+        ? new Date(state.now() + targetConv.disappearing_ttl_seconds * 1000).toISOString()
+        : null;
     const row = await state.postgrest.insertMessage(token, {
       id: newId,
       conversation_id: targetConv.id,
@@ -733,7 +752,7 @@ export async function handleMessageForward(
       ciphertext: enc.ciphertext,
       signature: enc.signature,
       media_object_path: null,
-      expires_at: null,
+      expires_at: expiresAt,
     });
     const [dto] = await hydrateMessages(state, [row]);
     out.push(dto);
@@ -1048,6 +1067,23 @@ export async function handleLoadMediaBlob(
 
   const meta = state.mediaMetaCache.get(params.uri);
   if (!meta) {
+    // Support avatar URIs directly from the avatars bucket.
+    const avatarMatch = /^zahoo-media:\/\/avatar\/(.+)$/.exec(params.uri);
+    if (avatarMatch) {
+      const objectPath = avatarMatch[1];
+      const token = await state.ensureFreshAccessToken();
+      const bytes = await state.storage.downloadStorageObject(token, "avatars", objectPath);
+      const lower = objectPath.toLowerCase();
+      const mimeType = lower.endsWith(".png")
+        ? "image/png"
+        : lower.endsWith(".webp")
+          ? "image/webp"
+          : lower.endsWith(".gif")
+            ? "image/gif"
+            : "image/jpeg";
+      state.cacheMediaBytes(params.uri, bytes, mimeType);
+      return { bytes, mimeType };
+    }
     // Attempt to resolve metadata from server if chat URI wasn't hydrated yet
     const match = /^zahoo-media:\/\/chat\/([^/]+)\/([^/]+)$/.exec(params.uri);
     if (!match) {
@@ -1169,9 +1205,12 @@ export async function handleBookmarkToggle(
     );
     await state.vault.saveSession(session);
     await state.sync.recordBookmarkDelete(params.conversationId, params.messageId);
+    await state.reloadSyncFields();
     return {
       saved: false,
-      bookmarked_message_ids: session.bookmarks.map((b) => String(b.message_id)),
+      bookmarked_message_ids: (state.session?.bookmarks ?? session.bookmarks).map((b) =>
+        String(b.message_id)
+      ),
     };
   }
   const token = await state.ensureFreshAccessToken();
@@ -1192,9 +1231,12 @@ export async function handleBookmarkToggle(
   session.bookmarks = [entry, ...(session.bookmarks ?? [])];
   await state.vault.saveSession(session);
   await state.sync.recordBookmarkUpsert(entry);
+  await state.reloadSyncFields();
   return {
     saved: true,
-    bookmarked_message_ids: session.bookmarks.map((b) => String(b.message_id)),
+    bookmarked_message_ids: (state.session?.bookmarks ?? session.bookmarks).map((b) =>
+      String(b.message_id)
+    ),
   };
 }
 
@@ -1364,17 +1406,28 @@ export async function handleOutboxEnqueue(
   params: {
     conversationId: string;
     text?: string;
+    attachmentPath?: string;
+    pastedAttachment?: PastedAttachmentInput;
+    pastedBlobId?: string | null;
+    linkPreview?: LinkPreviewDto | null;
     replyToMessageId?: string;
     replyQuoteText?: string | null;
     attachmentIsSpoiler?: boolean;
   }
 ): Promise<OutboxItemDto> {
   state.requireUnlockedSession();
+  if (params.attachmentPath || params.pastedBlobId || params.pastedAttachment) {
+    throw new WorkerError(
+      "UNSUPPORTED_ON_PWA",
+      "Offline outbox attachments are not supported yet"
+    );
+  }
   const item = await state.outbox.enqueue({
     conversation_id: params.conversationId,
     text: params.text ?? null,
     reply_to_message_id: params.replyToMessageId ?? null,
     reply_quote_text: params.replyQuoteText ?? null,
+    link_preview: params.linkPreview ?? null,
     attachment_is_spoiler: params.attachmentIsSpoiler ?? false,
   });
   return { ...item };
@@ -1385,12 +1438,21 @@ export async function handleOutboxEnqueueBatch(
   params: { conversationId: string; items: OutboxBatchItemInput[] }
 ): Promise<OutboxItemDto[]> {
   state.requireUnlockedSession();
+  for (const it of params.items) {
+    if (it.attachment_path || it.pasted_blob_id || it.pasted_attachment) {
+      throw new WorkerError(
+        "UNSUPPORTED_ON_PWA",
+        "Offline outbox attachments are not supported yet"
+      );
+    }
+  }
   const created = await state.outbox.enqueueBatch(
     params.items.map((it) => ({
       conversation_id: params.conversationId,
       text: it.text ?? null,
       reply_to_message_id: it.reply_to_message_id ?? null,
       reply_quote_text: it.reply_quote_text ?? null,
+      link_preview: it.link_preview ?? null,
       attachment_is_spoiler: it.attachment_is_spoiler ?? false,
     }))
   );

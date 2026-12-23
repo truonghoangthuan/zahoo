@@ -201,22 +201,26 @@ export async function buildVapidAuthHeader(
  */
 export async function importVapidPrivateKey(raw: string): Promise<CryptoKey> {
   const trimmed = raw.trim();
-  if (trimmed.startsWith("{")) {
-    const jwk = JSON.parse(trimmed) as JsonWebKey;
-    return crypto.subtle.importKey(
-      "jwk",
-      jwk,
+  try {
+    if (trimmed.startsWith("{")) {
+      const jwk = JSON.parse(trimmed) as JsonWebKey;
+      return await crypto.subtle.importKey(
+        "jwk",
+        jwk,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["sign"],
+      );
+    }
+    const pkcs8 = base64UrlDecode(trimmed);
+    return await crypto.subtle.importKey(
+      "pkcs8",
+      pkcs8,
       { name: "ECDSA", namedCurve: "P-256" },
       false,
       ["sign"],
     );
+  } catch {
+    throw new Error("Invalid VAPID private key");
   }
-  const pkcs8 = base64UrlDecode(trimmed);
-  return crypto.subtle.importKey(
-    "pkcs8",
-    pkcs8,
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
 }

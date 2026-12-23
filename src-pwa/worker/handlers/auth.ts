@@ -225,6 +225,7 @@ export async function handleAuthLockSession(state: WorkerState): Promise<Session
   const stub = makeLockedStub(stored);
   state.lockInMemoryAndClearCaches(stub);
   state.realtime.setLockedAway(stub.user_id, true);
+  state.realtime.disconnect();
   const dto = state.buildSessionRestoreDto();
   state.emit("session:locked", dto);
   return dto;

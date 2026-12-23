@@ -211,10 +211,12 @@ function createMockSupabase() {
       db.linkPreviewCalls++;
       const body = JSON.parse(String(init?.body ?? "{}")) as { url: string };
       return jsonResp({
-        url: body.url,
-        title: "Example Title",
-        description: "Example Description",
-        site_name: "example.com",
+        preview: {
+          url: body.url,
+          title: "Example Title",
+          description: "Example Description",
+          site_name: "example.com",
+        },
       });
     }
 

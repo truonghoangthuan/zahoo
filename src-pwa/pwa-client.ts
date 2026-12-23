@@ -206,6 +206,7 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
 
   const emitLocal = (event: WorkerEventName, payload: unknown): void => {
     if (event === "session:locked") {
+      stagedBrowserFiles.clear();
       getMediaCache().clearAll();
     }
     const set = listeners.get(event);
@@ -407,6 +408,7 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
     authRestoreSession: () => rpc<SessionRestoreDto>("auth_restore_session"),
     authLockSession: async () => {
       const dto = await rpc<SessionRestoreDto>("auth_lock_session");
+      stagedBrowserFiles.clear();
       getMediaCache().clearAll();
       return dto;
     },
@@ -414,6 +416,7 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
       rpc<SessionRestoreDto>("auth_unlock_session", { password }),
     authLogout: async () => {
       try {
+        await pushUnsubscribe().catch(() => {});
         await rpc<void>("auth_logout");
       } finally {
         stagedBrowserFiles.clear();

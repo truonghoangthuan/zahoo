@@ -312,6 +312,27 @@ export class WorkerState {
     }
   }
 
+  async reloadSyncFields(): Promise<void> {
+    const cur = this.session;
+    if (!cur) return;
+    const stored = await this.vault.loadSession();
+    if (!stored || stored.is_locked || stored.user_id !== cur.user_id) return;
+    this.session = {
+      ...cur,
+      synced_state_version: stored.synced_state_version,
+      synced_state_snapshot: stored.synced_state_snapshot,
+      bookmarks: stored.bookmarks,
+      contact_nicknames: stored.contact_nicknames,
+      archived_conversation_ids: stored.archived_conversation_ids,
+      pinned_conversation_ids: stored.pinned_conversation_ids,
+      manually_unread_conversation_ids: stored.manually_unread_conversation_ids,
+      conversation_alert_modes: stored.conversation_alert_modes,
+      timed_mutes: stored.timed_mutes,
+      quick_reaction_emojis: stored.quick_reaction_emojis,
+      local_read_watermarks: stored.local_read_watermarks,
+    };
+  }
+
   async evictConversationCaches(conversationId: string): Promise<void> {
     const prefix = `${conversationId}:`;
     for (const [k, buf] of this.epochKeyCache.entries()) {

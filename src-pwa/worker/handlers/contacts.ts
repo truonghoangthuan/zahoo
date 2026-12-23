@@ -177,6 +177,7 @@ export async function handleContactNicknameSet(
   session.contact_nicknames = next;
   await state.vault.saveSession(session);
   await state.sync.recordNicknameChange(params.targetUserId, trimmed);
+  await state.reloadSyncFields();
   state.emit("preferences:contact_nicknames_updated", { contact_nicknames: next });
   return next;
 }

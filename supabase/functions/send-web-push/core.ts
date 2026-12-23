@@ -221,9 +221,16 @@ export async function handleSendWebPush(
     }
   }
 
+  let pruned = 0;
   if (prunedIds.length > 0) {
-    await deps.deleteSubscriptions(prunedIds);
+    try {
+      await deps.deleteSubscriptions(prunedIds);
+      pruned = prunedIds.length;
+    } catch {
+      console.error("send-web-push: deleteSubscriptions failed");
+      pruned = 0;
+    }
   }
 
-  return jsonResponse({ sent, pruned: prunedIds.length, failed }, 200);
+  return jsonResponse({ sent, pruned, failed }, 200);
 }

@@ -188,7 +188,7 @@ describe("SupabasePostgrestClient", () => {
         ]);
       }
       if (url.includes("/functions/v1/fetch-link-preview")) {
-        return jsonResponse({ url: "https://example.org", title: "Example" });
+        return jsonResponse({ preview: { url: "https://example.org", title: "Example" } });
       }
       return new Response(null, { status: 204 });
     });
