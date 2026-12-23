@@ -10,9 +10,18 @@ Every feature, protocol, storage mechanism, and UI workflow in Bloop MUST priori
 
 All chat messages, attachments, and sensitive payloads MUST be encrypted on the sender's device before transmission and MUST remain encrypted in transit and at rest. Plaintext message transmission or server-readable message storage is strictly forbidden. Implementations MUST use vetted, peer-reviewed cryptographic primitives and authenticated encryption; custom or unverified cryptographic algorithms are prohibited.
 
-### III. Windows-Native Data Protection & Isolation
+### III. Windows-Native Data Protection & Isolation (Windows Desktop Client)
 
-Bloop targets the Windows operating system and MUST store cryptographic keys, credentials, and local session state using Windows-native security boundaries (such as Windows DPAPI, Credential Locker, or hardware-backed key storage where available) under least-privilege user permissions. Decrypted message content and key material MUST NOT be written to unencrypted temporary files or world-readable application directories.
+The **Windows Desktop client** targets the Windows operating system and MUST store cryptographic keys, credentials, and local session state using Windows-native security boundaries (such as Windows DPAPI, Credential Locker, or hardware-backed key storage where available) under least-privilege user permissions and Windows filesystem ACLs. Decrypted message content and key material MUST NOT be written to unencrypted temporary files or world-readable application directories. Private keys, epoch keys, wrapping keys, raw credentials, and direct Supabase clients MUST NEVER cross into the desktop WebView JavaScript layer (zero-JS-keys and zero-Supabase-in-WebView).
+
+### III-B. Web / Mobile PWA Security Boundary
+
+For the browser-sandboxed **Web / Mobile PWA client**, the following security boundary controls are mandatory:
+
+1. **Dedicated Web Worker Isolation**: All PWA cryptography (`zahoo-crypto` WASM), private keys, epoch keys, and auth tokens MUST remain isolated inside a dedicated Web Worker — never in `localStorage`, `sessionStorage`, DOM globals, or Service Worker Cache Storage.
+2. **Origin-Isolated Encrypted Session Caching**: Stay-signed-in PWA session caching MUST use origin-isolated IndexedDB encrypted with `AES-256-GCM` under a non-extractable WebCrypto `CryptoKey` (`extractable: false`), with documented reliance on HTTPS origin isolation and strict HTTP CSP (`default-src 'self'`, `'wasm-unsafe-eval'`, `frame-ancestors 'none'`).
+3. **In-Memory Media Delivery Only**: Decrypted media MUST stay in bounded in-memory `blob:` URLs revoked on eviction, lock, or logout and MUST NEVER enter Service Worker Cache Storage or unencrypted disk storage.
+4. **Zero-Plaintext Web Push & Build-Time Isolation**: Background Web Push MUST transmit zero plaintext (opaque UUID wakeups only), and Desktop builds MUST be verified at build time to contain zero PWA, Supabase, or WASM artifacts.
 
 ### IV. Zero-Leakage Observability & Fail-Closed Behavior
 
@@ -45,4 +54,4 @@ Versioning follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
 
 Compliance with this Constitution MUST be verified at specification, planning, and pre-merge review stages using `.specify/` project templates and checklists.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-11-19
+**Version**: 1.1.0 | **Ratified**: 2026-11-19 | **Last Amended**: 2026-12-23
