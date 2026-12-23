@@ -173,6 +173,7 @@ async function handleMessageChange(
         const token = await state.ensureFreshAccessToken();
         const conv = await state.postgrest.getConversationById(token, convId);
         const dto = await buildConversationDto(state, conv);
+        if (!isUnlocked(state)) return;
         state.emit("realtime:conversation_updated", dto);
       } catch {
         // Best-effort conversation summary refresh
@@ -197,6 +198,7 @@ async function handleMessageChange(
   const row = await state.postgrest.getMessage(token, msgId);
   if (row.conversation_id !== convId) return;
   const [dto] = await hydrateMessages(state, [row]);
+  if (!isUnlocked(state)) return;
   if (dto) {
     state.emit("realtime:message_upsert", dto);
   }
@@ -234,6 +236,7 @@ function scheduleReadReceiptBatch(
           const readerIds = Array.from(new Set(reads.map((r) => r.user_id)));
           const profiles =
             readerIds.length > 0 ? await ensureProfiles(state, readerIds) : new Map();
+          if (!isUnlocked(state)) return;
           const byMsg = new Map<string, SeenReceiptDto[]>();
           for (const r of reads) {
             const list = byMsg.get(r.message_id) ?? [];
@@ -292,6 +295,7 @@ async function handleMembershipChange(
   const token = await state.ensureFreshAccessToken();
   const conv = await state.postgrest.getConversationById(token, convId);
   const dto = await buildConversationDto(state, conv);
+  if (!isUnlocked(state)) return;
   state.emit("realtime:conversation_updated", dto);
 }
 
@@ -367,6 +371,7 @@ export async function handleRealtimeFrame(
           const row = await state.postgrest.getMessage(token, mid);
           if (row.conversation_id === cid) {
             const [dto] = await hydrateMessages(state, [row]);
+            if (!isUnlocked(state)) return;
             if (dto) {
               state.emit("realtime:message_upsert", dto);
             }
@@ -385,6 +390,7 @@ export async function handleRealtimeFrame(
       if (cid && mid) {
         const profiles = new Map();
         const map = await hydrateReactions(state, cid, [mid], profiles);
+        if (!isUnlocked(state)) return;
         state.emit("realtime:reactions_changed", {
           conversation_id: cid,
           message_id: mid,
@@ -403,6 +409,7 @@ export async function handleRealtimeFrame(
         asString(data.old_record?.message_id);
       if (cid && mid) {
         const poll = await hydratePollForMessage(state, cid, mid);
+        if (!isUnlocked(state)) return;
         if (poll) {
           state.emit("realtime:poll_updated", {
             conversation_id: cid,
