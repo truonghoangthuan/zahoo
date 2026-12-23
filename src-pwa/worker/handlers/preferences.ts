@@ -69,32 +69,134 @@ export async function handlePreferencesUpdate(
     generate_link_previews: state.generateLinkPreviews,
     share_last_active: state.shareLastActive,
   };
+  const changedPushConversations = new Set<string>();
+  const orgDiff: {
+    archived?: Record<string, boolean>;
+    pinned?: Record<string, boolean>;
+    manuallyUnread?: Record<string, boolean>;
+    alertModes?: Record<string, ConversationAlertMode | null>;
+    timedMutes?: Record<string, { muted_until: string; previous_mode: ConversationAlertMode } | null>;
+  } = {};
+
   if (params.idleLockMinutes !== undefined) {
     next.idle_lock_minutes = params.idleLockMinutes;
     next.last_active_at_ms = state.now();
   }
   if (params.conversationAlertModes !== undefined) {
+    const prev = (session.conversation_alert_modes ?? {}) as Record<string, ConversationAlertMode>;
+    const patch: Record<string, ConversationAlertMode | null> = {};
+    for (const [cid, mode] of Object.entries(params.conversationAlertModes)) {
+      if (prev[cid] !== mode) {
+        patch[cid] = mode;
+        changedPushConversations.add(cid);
+      }
+    }
+    for (const cid of Object.keys(prev)) {
+      if (!(cid in params.conversationAlertModes)) {
+        patch[cid] = null;
+        changedPushConversations.add(cid);
+      }
+    }
+    if (Object.keys(patch).length > 0) orgDiff.alertModes = patch;
     next.conversation_alert_modes = { ...params.conversationAlertModes };
   }
   if (params.archivedConversationIds !== undefined) {
+    const prevSet = new Set(session.archived_conversation_ids ?? []);
+    const nextSet = new Set(params.archivedConversationIds);
+    const patch: Record<string, boolean> = {};
+    for (const cid of nextSet) if (!prevSet.has(cid)) patch[cid] = true;
+    for (const cid of prevSet) if (!nextSet.has(cid)) patch[cid] = false;
+    if (Object.keys(patch).length > 0) orgDiff.archived = patch;
     next.archived_conversation_ids = [...params.archivedConversationIds];
   }
   if (params.pinnedConversationIds !== undefined) {
+    const prevSet = new Set(session.pinned_conversation_ids ?? []);
+    const nextSet = new Set(params.pinnedConversationIds);
+    const patch: Record<string, boolean> = {};
+    for (const cid of nextSet) if (!prevSet.has(cid)) patch[cid] = true;
+    for (const cid of prevSet) if (!nextSet.has(cid)) patch[cid] = false;
+    if (Object.keys(patch).length > 0) orgDiff.pinned = patch;
     next.pinned_conversation_ids = [...params.pinnedConversationIds];
   }
   if (params.manuallyUnreadConversationIds !== undefined) {
+    const prevSet = new Set(session.manually_unread_conversation_ids ?? []);
+    const nextSet = new Set(params.manuallyUnreadConversationIds);
+    const patch: Record<string, boolean> = {};
+    for (const cid of nextSet) if (!prevSet.has(cid)) patch[cid] = true;
+    for (const cid of prevSet) if (!nextSet.has(cid)) patch[cid] = false;
+    if (Object.keys(patch).length > 0) orgDiff.manuallyUnread = patch;
     next.manually_unread_conversation_ids = [...params.manuallyUnreadConversationIds];
   }
   if (params.timedMutes !== undefined) {
+    const prev = session.timed_mutes ?? {};
     const tm: Record<string, number> = {};
+    const patch: Record<
+      string,
+      { muted_until: string; previous_mode: ConversationAlertMode } | null
+    > = {};
     for (const [cid, dto] of Object.entries(params.timedMutes)) {
       const ms = Date.parse(dto.muted_until);
-      if (Number.isFinite(ms)) tm[cid] = ms;
+      if (Number.isFinite(ms)) {
+        tm[cid] = ms;
+        if (prev[cid] !== ms) {
+          patch[cid] = { muted_until: dto.muted_until, previous_mode: dto.previous_mode };
+          changedPushConversations.add(cid);
+        }
+      }
     }
+    for (const cid of Object.keys(prev)) {
+      if (!(cid in tm)) {
+        patch[cid] = null;
+        changedPushConversations.add(cid);
+      }
+    }
+    if (Object.keys(patch).length > 0) orgDiff.timedMutes = patch;
     next.timed_mutes = tm;
   }
   state.session = next;
   await state.vault.saveSession(next);
+
+  const hasOrgDiff = Object.keys(orgDiff).length > 0;
+  const hasPrivacyDiff =
+    params.sendReadReceipts !== undefined ||
+    params.showTypingIndicators !== undefined ||
+    params.generateLinkPreviews !== undefined ||
+    params.shareLastActive !== undefined;
+
+  if (hasOrgDiff) {
+    await state.sync.recordOrganizationDiff(orgDiff).catch(() => {});
+  }
+  if (hasPrivacyDiff) {
+    await state.sync
+      .recordPrivacyPrefs({
+        send_read_receipts: state.sendReadReceipts,
+        show_typing_indicators: state.showTypingIndicators,
+        generate_link_previews: state.generateLinkPreviews,
+        share_last_active: state.shareLastActive,
+      })
+      .catch(() => {});
+  }
+  if (changedPushConversations.size > 0) {
+    const alertModes = (next.conversation_alert_modes ?? {}) as Record<
+      string,
+      ConversationAlertMode
+    >;
+    for (const cid of changedPushConversations) {
+      const mode: ConversationAlertMode = alertModes[cid] ?? "all";
+      const untilMs = next.timed_mutes?.[cid];
+      const mutedUntil =
+        typeof untilMs === "number" && Number.isFinite(untilMs)
+          ? new Date(untilMs).toISOString()
+          : null;
+      void state.sync.projectOpaquePushMute(cid, mode, mutedUntil).catch(() => {});
+    }
+  }
+  if (hasOrgDiff || hasPrivacyDiff) {
+    void state.sync
+      .syncNow()
+      .then(() => state.reloadSyncFields())
+      .catch(() => {});
+  }
 
   if (
     params.conversationAlertModes !== undefined ||

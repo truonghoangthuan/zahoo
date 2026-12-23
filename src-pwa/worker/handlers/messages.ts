@@ -89,7 +89,7 @@ function failedMessageDto(
   };
 }
 
-async function hydrateReactions(
+export async function hydrateReactions(
   state: WorkerState,
   conversationId: string,
   messageIds: string[],
@@ -247,6 +247,57 @@ async function hydratePollStates(
     });
   }
   return out;
+}
+
+export async function hydratePollForMessage(
+  state: WorkerState,
+  conversationId: string,
+  messageId: string
+): Promise<PollStateDto | null> {
+  state.requireUnlockedSession();
+  const token = await state.ensureFreshAccessToken();
+  const row = await state.postgrest.getMessage(token, messageId);
+  if (row.conversation_id !== conversationId) return null;
+  if (row.is_removed || !row.nonce || !row.ciphertext || !row.signature) return null;
+  const profiles = await ensureProfiles(state, [row.sender_id]);
+  const sender = profiles.get(row.sender_id);
+  const ek = await resolveEpochKey(state, row.conversation_id, row.epoch);
+  if (!sender || !ek) return null;
+
+  let env: Record<string, unknown>;
+  try {
+    env = verifyDecryptMessage(
+      row.conversation_id,
+      row.id,
+      row.epoch,
+      row.nonce,
+      row.ciphertext,
+      row.signature,
+      ek,
+      sender.public_sign_key
+    );
+  } catch {
+    return null;
+  }
+  if (!env.poll || typeof env.poll !== "object") return null;
+  const p = env.poll as {
+    question?: unknown;
+    options?: unknown;
+    allow_multiple?: unknown;
+  };
+  if (typeof p.question !== "string" || !Array.isArray(p.options)) return null;
+  const pollDefs = new Map([
+    [
+      row.id,
+      {
+        question: p.question,
+        options: p.options.map(String),
+        allow_multiple: Boolean(p.allow_multiple),
+      },
+    ],
+  ]);
+  const map = await hydratePollStates(state, conversationId, pollDefs, profiles);
+  return map.get(row.id) ?? null;
 }
 
 export async function hydrateMessages(
@@ -1313,6 +1364,9 @@ export function handlePresenceSetStatus(
   state.myStatusNote = params.statusNote ?? null;
   state.myStatusExpiresAt = params.expiresAt ?? null;
   state.realtime.setLocalPresence(session.user_id, state.myAvailability, state.myStatusNote);
+  void state.sync
+    .projectOpaquePushDnd(state.myAvailability, state.myStatusExpiresAt)
+    .catch(() => {});
   return {
     availability: state.myAvailability,
     status_note: state.myStatusNote,
