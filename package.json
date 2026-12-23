@@ -10,7 +10,7 @@
     "test": "vitest run",
     "build:wasm": "wasm-pack build crates/zahoo-crypto-wasm --target web --release --out-dir pkg",
     "build:wasm:node": "wasm-pack build crates/zahoo-crypto-wasm --target nodejs --dev --out-dir pkg-node",
-    "test:wasm": "npm run build:wasm:node && vitest run crates/zahoo-crypto-wasm/tests/wasm_parity.test.ts",
+    "test:wasm": "npm run build:wasm:node && vitest run --config crates/zahoo-crypto-wasm/vitest.config.ts",
     "test:e2e": "playwright test",
     "screenshot": "node scripts/screenshot-component.mjs",
     "tauri": "tauri"

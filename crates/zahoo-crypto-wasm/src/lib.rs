@@ -46,6 +46,15 @@ fn to_fixed<const N: usize>(bytes: &[u8]) -> Result<[u8; N], JsValue> {
         .map_err(|_| opaque_err("invalid key length"))
 }
 
+fn to_fixed_secret<const N: usize>(bytes: &[u8]) -> Result<Zeroizing<[u8; N]>, JsValue> {
+    if bytes.len() != N {
+        return Err(opaque_err("invalid key length"));
+    }
+    let mut out = Zeroizing::new([0u8; N]);
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
 fn decode_b64_fixed<const N: usize>(encoded: &str) -> Result<Zeroizing<[u8; N]>, JsValue> {
     let raw = Zeroizing::new(B64.decode(encoded).map_err(|_| err_invalid_input())?);
     if raw.len() != N {
@@ -150,14 +159,14 @@ pub fn generate_identity_keypair() -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 pub fn wrap_identity_keypair(keys_json: &str, wrapping_key: &[u8]) -> Result<Uint8Array, JsValue> {
     let pair = parse_identity_keypair(keys_json)?;
-    let wk = to_fixed::<32>(wrapping_key)?;
+    let wk = to_fixed_secret::<32>(wrapping_key)?;
     let wrapped = keys::wrap_private_key_bundle(&pair, &wk).map_err(map_crypto_err)?;
     Ok(Uint8Array::from(&wrapped[..]))
 }
 
 #[wasm_bindgen]
 pub fn unwrap_identity_keypair(wrapped: &[u8], wrapping_key: &[u8]) -> Result<String, JsValue> {
-    let wk = to_fixed::<32>(wrapping_key)?;
+    let wk = to_fixed_secret::<32>(wrapping_key)?;
     let pair = keys::unwrap_private_key_bundle(wrapped, &wk).map_err(map_crypto_err)?;
     serialize_identity_keypair(&pair)
 }
@@ -182,7 +191,7 @@ pub fn derive_recovery_auth_hash(
     username: &str,
     recovery_bytes: &[u8],
 ) -> Result<String, JsValue> {
-    let rec = to_fixed::<20>(recovery_bytes)?;
+    let rec = to_fixed_secret::<20>(recovery_bytes)?;
     let token = kdf::derive_recovery_auth_token(username, &rec).map_err(map_crypto_err)?;
     Ok((*token).clone())
 }
@@ -192,7 +201,7 @@ pub fn derive_recovery_wrapping_key(
     recovery_bytes: &[u8],
     salt: &[u8],
 ) -> Result<Uint8Array, JsValue> {
-    let rec = to_fixed::<20>(recovery_bytes)?;
+    let rec = to_fixed_secret::<20>(recovery_bytes)?;
     let key = kdf::derive_recovery_wrapping_key(&rec, salt).map_err(map_crypto_err)?;
     Ok(Uint8Array::from(&key[..]))
 }
@@ -203,7 +212,7 @@ pub fn wrap_identity_keypair_for_recovery(
     wrapping_key: &[u8],
 ) -> Result<Uint8Array, JsValue> {
     let pair = parse_identity_keypair(keys_json)?;
-    let wk = to_fixed::<32>(wrapping_key)?;
+    let wk = to_fixed_secret::<32>(wrapping_key)?;
     let wrapped = keys::wrap_recovery_private_key_bundle(&pair, &wk).map_err(map_crypto_err)?;
     Ok(Uint8Array::from(&wrapped[..]))
 }
@@ -213,7 +222,7 @@ pub fn unwrap_identity_keypair_from_recovery(
     wrapped: &[u8],
     wrapping_key: &[u8],
 ) -> Result<String, JsValue> {
-    let wk = to_fixed::<32>(wrapping_key)?;
+    let wk = to_fixed_secret::<32>(wrapping_key)?;
     let pair = keys::unwrap_recovery_private_key_bundle(wrapped, &wk).map_err(map_crypto_err)?;
     serialize_identity_keypair(&pair)
 }
@@ -238,9 +247,9 @@ pub fn wrap_epoch_key_for_member(
     let conv_uuid = parse_uuid(conversation_id)?;
     let rec_uuid = parse_uuid(recipient_id)?;
     let dist_uuid = parse_uuid(distributor_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let rec_pub = to_fixed::<32>(recipient_x25519_pub)?;
-    let dist_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let dist_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
 
     let bundle = keys::wrap_epoch_key_for_recipient(
         conv_uuid,
@@ -275,7 +284,7 @@ pub fn unwrap_epoch_key_from_member(
     let conv_uuid = parse_uuid(conversation_id)?;
     let rec_uuid = parse_uuid(recipient_id)?;
     let dist_uuid = parse_uuid(distributor_id)?;
-    let rec_priv = to_fixed::<32>(recipient_x25519_priv)?;
+    let rec_priv = to_fixed_secret::<32>(recipient_x25519_priv)?;
     let dist_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let parsed: WrappedEpochKeyBundleJson =
@@ -314,8 +323,8 @@ pub fn encrypt_and_sign_message(
 ) -> Result<JsValue, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
-    let ed_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
     let envelope: EncryptedMessageEnvelope =
         serde_json::from_str(envelope_json).map_err(|_| opaque_err("serialization error"))?;
 
@@ -346,7 +355,7 @@ pub fn verify_and_decrypt_message(
 ) -> Result<String, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let envelope = aead::verify_and_decrypt_message(
@@ -379,7 +388,7 @@ pub fn encrypt_media_attachment(
 ) -> Result<JsValue, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
 
     let payload = aead::encrypt_media_attachment(conv_uuid, msg_uuid, epoch, &ek, plaintext)
         .map_err(map_crypto_err)?;
@@ -419,7 +428,7 @@ pub fn decrypt_media_attachment(
 ) -> Result<Uint8Array, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let expected_sha = hex::decode(expected_sha256_hex).map_err(|_| err_verification())?;
     if expected_sha.len() != 32 {
         return Err(err_verification());
@@ -456,8 +465,8 @@ pub fn encrypt_and_sign_reaction(
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
     let user_uuid = parse_uuid(user_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
-    let ed_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
     let envelope: EncryptedReactionEnvelope =
         serde_json::from_str(envelope_json).map_err(|_| opaque_err("serialization error"))?;
 
@@ -491,7 +500,7 @@ pub fn verify_and_decrypt_reaction(
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
     let user_uuid = parse_uuid(user_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let envelope = aead::verify_and_decrypt_reaction(
@@ -526,8 +535,8 @@ pub fn encrypt_and_sign_poll_vote(
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
     let user_uuid = parse_uuid(user_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
-    let ed_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
     let envelope: EncryptedPollVoteEnvelope =
         serde_json::from_str(envelope_json).map_err(|_| opaque_err("serialization error"))?;
 
@@ -565,7 +574,7 @@ pub fn verify_and_decrypt_poll_vote(
     let conv_uuid = parse_uuid(conversation_id)?;
     let msg_uuid = parse_uuid(message_id)?;
     let user_uuid = parse_uuid(user_id)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let envelope = aead::verify_and_decrypt_poll_vote(
@@ -597,8 +606,8 @@ pub fn encrypt_and_sign_group_topic(
 ) -> Result<JsValue, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let updated_uuid = parse_uuid(updated_by)?;
-    let ek = to_fixed::<32>(epoch_key)?;
-    let ed_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
 
     let payload = aead::encrypt_and_sign_group_topic(
         conv_uuid,
@@ -627,7 +636,7 @@ pub fn verify_and_decrypt_group_topic(
 ) -> Result<String, JsValue> {
     let conv_uuid = parse_uuid(conversation_id)?;
     let updated_uuid = parse_uuid(updated_by)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let envelope = aead::verify_and_decrypt_group_topic(
@@ -660,8 +669,8 @@ pub fn encrypt_and_sign_chat_background(
     let conv_uuid = parse_uuid(conversation_id)?;
     let bg_uuid = parse_uuid(bg_id)?;
     let updated_uuid = parse_uuid(updated_by)?;
-    let ek = to_fixed::<32>(epoch_key)?;
-    let ed_priv = to_fixed::<32>(sender_ed25519_priv)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
+    let ed_priv = to_fixed_secret::<32>(sender_ed25519_priv)?;
 
     let payload = aead::encrypt_and_sign_chat_background(
         conv_uuid,
@@ -700,7 +709,7 @@ pub fn verify_and_decrypt_chat_background(
     let conv_uuid = parse_uuid(conversation_id)?;
     let bg_uuid = parse_uuid(bg_id)?;
     let updated_uuid = parse_uuid(updated_by)?;
-    let ek = to_fixed::<32>(epoch_key)?;
+    let ek = to_fixed_secret::<32>(epoch_key)?;
     let ed_pub = to_fixed::<32>(sender_ed25519_pub)?;
 
     let meta = aead::verify_and_decrypt_chat_background_meta(
