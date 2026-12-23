@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Eye, EyeOff, Lock, LogOut, ShieldCheck } from "lucide-react";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 
 interface LockScreenProps {
   username: string;

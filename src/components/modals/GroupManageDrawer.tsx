@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Camera, Crown, LogOut, Search, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import { formatLastActiveLabel } from "../../lib/formatting";
 import type { ContactDto, ConversationDto } from "../../lib/types";
 import {
@@ -156,10 +156,10 @@ export function GroupManageDrawer({
     if (busy) return;
     setError(null);
     try {
-      const path = await tauriClient.pickAvatarFile();
+      const path = await zahooClient.pickAvatarFile();
       if (!path) return;
       if (mode === "create") {
-        const preview = await tauriClient.avatarPreviewFile(path);
+        const preview = await zahooClient.avatarPreviewFile(path);
         setStagedAvatarPath(path);
         setStagedAvatarPreview(preview);
       } else if (conversation && onUpdateGroupAvatar) {

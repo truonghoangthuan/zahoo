@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { BarChart3, Plus, Trash2, X } from "lucide-react";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 export const POLL_MAX_QUESTION_LEN = 200;

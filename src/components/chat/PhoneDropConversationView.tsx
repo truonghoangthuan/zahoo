@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { preparePhoneDropImageForUpload } from "../../lib/phone-drop";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import type { PhoneDropItemDto, PhoneDropStatusDto } from "../../lib/types";
 import { formatSidebarTimestamp } from "../../lib/formatting";
 

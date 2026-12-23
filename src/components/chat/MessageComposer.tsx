@@ -8,7 +8,7 @@ import {
   Smile,
   X,
 } from "lucide-react";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 
@@ -106,7 +106,7 @@ export async function stagePastedImageViaIpc(
   mimeType: string
 ) {
   const buffer = await file.arrayBuffer();
-  const staged = await tauriClient.attachmentStagePastedBytes(buffer, fileName, mimeType);
+  const staged = await zahooClient.attachmentStagePastedBytes(buffer, fileName, mimeType);
   return {
     pastedBlobId: staged.paste_id,
     fileName: staged.file_name,
@@ -271,7 +271,7 @@ export const MessageComposer = memo(function MessageComposer({
           URL.revokeObjectURL(item.previewUrl);
         }
         if (item.pastedBlobId) {
-          void tauriClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
+          void zahooClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
         }
       }
     };
@@ -312,7 +312,7 @@ export const MessageComposer = memo(function MessageComposer({
     }
     const seq = ++previewSeqRef.current;
     const timer = window.setTimeout(() => {
-      void tauriClient
+      void zahooClient
         .linkPreviewFetch(firstUrl)
         .then((res) => {
           if (!mountedRef.current || previewSeqRef.current !== seq) return;
@@ -467,7 +467,7 @@ export const MessageComposer = memo(function MessageComposer({
     for (const item of stagedAttachmentsRef.current) {
       revokePreviewUrl(item.previewUrl);
       if (discardRemoteBlobs && item.pastedBlobId) {
-        void tauriClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
+        void zahooClient.attachmentDiscardStagedPaste(item.pastedBlobId).catch(() => {});
       }
     }
     setStagedAttachments([]);
@@ -479,7 +479,7 @@ export const MessageComposer = memo(function MessageComposer({
       if (target) {
         revokePreviewUrl(target.previewUrl);
         if (target.pastedBlobId) {
-          void tauriClient.attachmentDiscardStagedPaste(target.pastedBlobId).catch(() => {});
+          void zahooClient.attachmentDiscardStagedPaste(target.pastedBlobId).catch(() => {});
         }
       }
       return prev.filter((item) => item.id !== id);
@@ -507,7 +507,7 @@ export const MessageComposer = memo(function MessageComposer({
     const incoming: Array<{ item?: StagedAttachmentItem; error?: string }> = [];
     if (toPreview.length > 0) {
       try {
-        const previews = await tauriClient.attachmentStagePreview(toPreview);
+        const previews = await zahooClient.attachmentStagePreview(toPreview);
         for (const p of previews) {
           if (p.error) {
             incoming.push({ error: `${p.file_name}: ${p.error}` });
@@ -578,7 +578,7 @@ export const MessageComposer = memo(function MessageComposer({
 
   useEffect(() => {
     let cancelled = false;
-    const unlistenPromise = tauriClient.onFileDragDrop((event) => {
+    const unlistenPromise = zahooClient.onFileDragDrop((event) => {
       if (cancelled) return;
       if (event.type === "enter" || event.type === "over") {
         setIsDragOver(true);
@@ -634,7 +634,7 @@ export const MessageComposer = memo(function MessageComposer({
         takenNames.add(uniqueName);
         const staged = await stagePastedImageViaIpc(result.file, uniqueName, result.mimeType);
         if (!mountedRef.current) {
-          void tauriClient.attachmentDiscardStagedPaste(staged.pastedBlobId).catch(() => {});
+          void zahooClient.attachmentDiscardStagedPaste(staged.pastedBlobId).catch(() => {});
           return;
         }
         const previewUrl =
@@ -664,7 +664,7 @@ export const MessageComposer = memo(function MessageComposer({
     if (!mountedRef.current) {
       for (const entry of incoming) {
         if (entry.item?.pastedBlobId) {
-          void tauriClient.attachmentDiscardStagedPaste(entry.item.pastedBlobId).catch(() => {});
+          void zahooClient.attachmentDiscardStagedPaste(entry.item.pastedBlobId).catch(() => {});
         }
         revokePreviewUrl(entry.item?.previewUrl ?? null);
       }
@@ -708,7 +708,7 @@ export const MessageComposer = memo(function MessageComposer({
   const handlePickAttachment = async () => {
     setError(null);
     try {
-      const selectedPaths = await tauriClient.pickAttachmentFiles();
+      const selectedPaths = await zahooClient.pickAttachmentFiles();
       if (selectedPaths.length > 0) {
         await stageFilePaths(selectedPaths);
       }

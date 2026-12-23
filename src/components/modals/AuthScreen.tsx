@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Download, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import appIcon from "../../assets/app-icon.png";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import type { UpdateStatusDto } from "../../lib/types";
 import {
   assessPasswordStrength,

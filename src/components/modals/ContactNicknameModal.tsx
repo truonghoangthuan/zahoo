@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Lock, Tag, X } from "lucide-react";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 interface ContactNicknameModalProps {

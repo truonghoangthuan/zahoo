@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, MessageSquare, NotebookPen, Search, Users, X } from "lucide-react";
-import { tauriClient } from "../../lib/tauri-client";
+import { zahooClient } from "../../lib/client";
 import type { ConversationDto, SearchHitDto } from "../../lib/types";
 import { getInitials, maskSpoilersInText } from "../../lib/formatting";
 import { resolveUserDisplayName } from "../../lib/conversations";
@@ -77,7 +77,7 @@ export function QuickSwitcherModal({
     let cancelled = false;
     setSearchingMessages(true);
     const timer = window.setTimeout(() => {
-      tauriClient
+      zahooClient
         .searchMessages(trimmed, undefined, 40)
         .then((res) => {
           if (!cancelled) {

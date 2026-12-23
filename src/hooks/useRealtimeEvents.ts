@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { playNotificationChime } from "../lib/sound";
-import { tauriClient } from "../lib/tauri-client";
+import { zahooClient } from "../lib/client";
 import type {
   AvailabilityStatus,
   ConversationAlertMode,
@@ -134,7 +134,7 @@ export function useRealtimeEvents({
     let cancelled = false;
 
     const unlisteners = Promise.all([
-      tauriClient.onPresenceChanged(({ online_user_ids, presence_by_user, last_active_by_user }) => {
+      zahooClient.onPresenceChanged(({ online_user_ids, presence_by_user, last_active_by_user }) => {
         onPresenceSnapshotRef.current?.(online_user_ids, presence_by_user);
         setOnlineUserIds?.(new Set(online_user_ids));
         if (presence_by_user && setPresenceByUser) {
@@ -147,14 +147,14 @@ export function useRealtimeEvents({
           onLastActiveMap(last_active_by_user);
         }
       }),
-      tauriClient.onTypingChanged(({ conversation_id, typing_users }) => {
+      zahooClient.onTypingChanged(({ conversation_id, typing_users }) => {
         onTypingUpdateRef.current?.(conversation_id, typing_users);
         setTypingByConv?.((prev) => ({
           ...prev,
           [conversation_id]: typing_users,
         }));
       }),
-      tauriClient.onMessageUpsert((msg) => {
+      zahooClient.onMessageUpsert((msg) => {
         const currentUser = userRef.current;
         if (!currentUser) return;
         const activeConvId = selectedConversationIdRef.current;
@@ -178,7 +178,7 @@ export function useRealtimeEvents({
           }
           setPinnedMessages((prev) => syncPinnedMessage(prev, msg));
           if (shouldAutoMarkIncomingSeen(msg, currentUser.id, isWindowFocusedRef?.current)) {
-            tauriClient.messageMarkSeen(msg.conversation_id, msg.id).catch(() => {});
+            zahooClient.messageMarkSeen(msg.conversation_id, msg.id).catch(() => {});
           }
         } else {
           const conv = conversationsRef.current.find((c) => c.id === msg.conversation_id);
@@ -254,20 +254,20 @@ export function useRealtimeEvents({
           );
         });
       }),
-      tauriClient.onReadReceiptsBatch(({ conversation_id, receipts }) => {
+      zahooClient.onReadReceiptsBatch(({ conversation_id, receipts }) => {
         if (conversation_id === selectedConversationIdRef.current) {
           setMessages((prev) => applyReadReceiptsBatch(prev, receipts));
         }
       }),
-      tauriClient.onConversationUpdated((conv) => {
+      zahooClient.onConversationUpdated((conv) => {
         setConversations((prev) => mergeConversationUpdate(prev, conv));
       }),
-      tauriClient.onContactAdded(() => {
+      zahooClient.onContactAdded(() => {
         onRefreshContactsAndConversations();
       }),
-      tauriClient.onPinsChanged(({ conversation_id }) => {
+      zahooClient.onPinsChanged(({ conversation_id }) => {
         if (conversation_id === selectedConversationIdRef.current) {
-          tauriClient
+          zahooClient
             .messageListPinned(conversation_id)
             .then((pins) => {
               if (selectedConversationIdRef.current === conversation_id) {
@@ -277,14 +277,14 @@ export function useRealtimeEvents({
             .catch(() => {});
         }
       }),
-      tauriClient.onReactionsChanged(({ conversation_id, message_id, reactions }) => {
+      zahooClient.onReactionsChanged(({ conversation_id, message_id, reactions }) => {
         if (conversation_id === selectedConversationIdRef.current) {
           setMessages((prev) =>
             prev.map((m) => (m.id === message_id ? { ...m, reactions } : m))
           );
         }
       }),
-      tauriClient.onPollUpdated(({ conversation_id, message_id, poll }) => {
+      zahooClient.onPollUpdated(({ conversation_id, message_id, poll }) => {
         if (conversation_id === selectedConversationIdRef.current) {
           setMessages((prev) =>
             prev.map((m) => (m.id === message_id ? { ...m, poll } : m))
@@ -296,17 +296,17 @@ export function useRealtimeEvents({
           );
         }
       }),
-      tauriClient.onConversationRemoved(({ conversation_id }) => {
+      zahooClient.onConversationRemoved(({ conversation_id }) => {
         setConversations((prev) => prev.filter((c) => c.id !== conversation_id));
         onConversationRemoved?.(conversation_id);
       }),
-      tauriClient.onConversationOrganizationUpdated((payload) => {
+      zahooClient.onConversationOrganizationUpdated((payload) => {
         onConversationOrganizationUpdated?.(payload);
       }),
-      tauriClient.onMessagesExpired((payload) => {
+      zahooClient.onMessagesExpired((payload) => {
         onMessagesExpired?.(payload);
       }),
-      tauriClient.onMessageDeleted((payload) => {
+      zahooClient.onMessageDeleted((payload) => {
         onMessageDeleted?.(payload);
       }),
     ]);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Eye, EyeOff } from "lucide-react";
 import { copyTextWithFeedback } from "../../lib/formatting";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import {
   assessPasswordStrength,
   getPasswordVisibilityToggleLabel,
@@ -58,7 +58,7 @@ export function ProfileSecurityBackupSection({
   }, []);
 
   useEffect(() => {
-    tauriClient
+    zahooClient
       .authRecoveryKeyStatus()
       .then(setRecStatus)
       .catch(() => {});
@@ -142,7 +142,7 @@ export function ProfileSecurityBackupSection({
               setPwBusy(true);
               setPwMsg(null);
               try {
-                await tauriClient.authChangePassword(curPw, newPw);
+                await zahooClient.authChangePassword(curPw, newPw);
                 setCurPw("");
                 setNewPw("");
                 setPwMsg("Password updated.");
@@ -264,7 +264,7 @@ export function ProfileSecurityBackupSection({
                   setRecBusy(true);
                   setRecMsg(null);
                   try {
-                    const res = await tauriClient.authGenerateRecoveryKey(recPw);
+                    const res = await zahooClient.authGenerateRecoveryKey(recPw);
                     setRecPw("");
                     setConfirmRegenerate(false);
                     setGeneratedRecKey(res.recovery_key);

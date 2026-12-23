@@ -6,8 +6,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && tsc -p tsconfig.tools.json --noEmit && vite build",
+    "verify:desktop-isolation": "node scripts/verify-desktop-isolation.mjs",
     "preview": "vite preview",
     "test": "vitest run",
+    "typecheck:pwa": "tsc -p tsconfig.pwa.json --noEmit",
+    "build:pwa": "npm run build:wasm && npm run typecheck:pwa && vite build --config vite.pwa.config.ts",
+    "dev:pwa": "vite --config vite.pwa.config.ts",
+    "test:pwa": "npm run build:wasm:node && vitest run --config vitest.pwa.config.ts",
     "build:wasm": "wasm-pack build crates/zahoo-crypto-wasm --target web --release --out-dir pkg",
     "build:wasm:node": "wasm-pack build crates/zahoo-crypto-wasm --target nodejs --dev --out-dir pkg-node",
     "test:wasm": "npm run build:wasm:node && vitest run --config crates/zahoo-crypto-wasm/vitest.config.ts",
@@ -29,6 +34,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "fake-indexeddb": "^6.2.9",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
     "vitest": "^3.0.0"

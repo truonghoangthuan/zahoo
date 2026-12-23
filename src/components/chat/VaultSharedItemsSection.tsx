@@ -8,7 +8,7 @@ import {
   Image as ImageIcon,
   Link2,
 } from "lucide-react";
-import { extractErrorMessage, handleExternalLinkClick, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, handleExternalLinkClick, zahooClient } from "../../lib/client";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { formatFileSize, formatPinnedTimestamp, formatSpoilerMediaLabel } from "../../lib/formatting";
 import type {
@@ -57,7 +57,7 @@ export function VaultSharedItemsSection({
     setSharedActionError(null);
     setSavingFileId(item.message_id);
     try {
-      await tauriClient.messageSaveAttachment(conversationId, item.message_id);
+      await zahooClient.messageSaveAttachment(conversationId, item.message_id);
       setConfirmExecFileId(null);
     } catch (err) {
       setSharedActionError(extractErrorMessage(err));

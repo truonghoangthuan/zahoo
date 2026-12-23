@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { handleExternalLinkClick } from "../../lib/tauri-client";
+import { handleExternalLinkClick } from "../../lib/client";
 import { Check, Copy } from "lucide-react";
 import {
   isJumboEmojiMessage,

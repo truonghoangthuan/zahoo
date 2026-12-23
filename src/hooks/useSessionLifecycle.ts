@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { tauriClient } from "../lib/tauri-client";
+import { zahooClient } from "../lib/client";
 import {
   reconcileConversationAlertModes,
   reconcileMutedConversationIds,
@@ -131,15 +131,15 @@ export function useSessionLifecycle({
   }, [clearDrafts]);
 
   const handleSignOut = useCallback(async () => {
-    await tauriClient.realtimeSetActiveConversation(null).catch(() => {});
-    await tauriClient.authLogout();
+    await zahooClient.realtimeSetActiveConversation(null).catch(() => {});
+    await zahooClient.authLogout();
     purgeSessionUiState();
   }, [purgeSessionUiState]);
 
   const handleLockSession = useCallback(async () => {
     if (!userRef.current) return;
     try {
-      const dto = await tauriClient.authLockSession();
+      const dto = await zahooClient.authLockSession();
       setSpoilerResetVersion((v) => v + 1);
       purgeSessionUiState();
       if (dto.status === "unauthenticated") {
@@ -168,7 +168,7 @@ export function useSessionLifecycle({
       setConversationAlertModes(alertModes);
       setMutedConversationIds(mutedIds);
       if (modesNeedSync || mutedNeedSync) {
-        void tauriClient
+        void zahooClient
           .preferencesUpdate({
             conversationAlertModes: alertModes,
             mutedConversationIds: mutedIds,
@@ -181,7 +181,7 @@ export function useSessionLifecycle({
 
   const handleUnlockSession = useCallback(
     async (password: string) => {
-      const dto = await tauriClient.authUnlockSession(password);
+      const dto = await zahooClient.authUnlockSession(password);
       if (dto.status === "unlocked" && dto.profile) {
         setMyAvailability(dto.my_availability ?? "available");
         setMyStatusNote(dto.my_status_note ?? null);
@@ -200,7 +200,7 @@ export function useSessionLifecycle({
         setContactNicknames(dto.contact_nicknames ?? {});
         setQuickSendEmojis(dto.quick_send_emojis ?? {});
         setQuickReactionEmojis(dto.quick_reaction_emojis ?? []);
-        void tauriClient
+        void zahooClient
           .bookmarkList()
           .then(setSavedBookmarks)
           .catch(() => {});
@@ -222,11 +222,11 @@ export function useSessionLifecycle({
   );
 
   useEffect(() => {
-    tauriClient
+    zahooClient
       .preferencesGet()
       .then(setDesktopPreferences)
       .catch(() => {});
-    tauriClient
+    zahooClient
       .authRestoreSession()
       .then((restored) => {
         if (!restored) return;
@@ -257,7 +257,7 @@ export function useSessionLifecycle({
           setContactNicknames(restored.contact_nicknames ?? {});
           setQuickSendEmojis(restored.quick_send_emojis ?? {});
           setQuickReactionEmojis(restored.quick_reaction_emojis ?? []);
-          void tauriClient
+          void zahooClient
             .bookmarkList()
             .then(setSavedBookmarks)
             .catch(() => {});
@@ -274,7 +274,7 @@ export function useSessionLifecycle({
 
   useEffect(() => {
     let active = true;
-    const unlisten = tauriClient
+    const unlisten = zahooClient
       .onSessionLocked((dto) => {
         if (!active) return;
         setSpoilerResetVersion((v) => v + 1);

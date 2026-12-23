@@ -21,7 +21,7 @@ const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
 );
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import {
   resolveEffectiveLastActive,
@@ -261,11 +261,11 @@ export function VaultInspector({
   }, [conversation.id, conversation.is_group, conversation.needs_rekey]);
 
   useEffect(() => {
-    if (!open || typeof tauriClient.conversationLeaderboard !== "function") return;
+    if (!open || typeof zahooClient.conversationLeaderboard !== "function") return;
     let cancelled = false;
     setLeaderboardLoading(true);
     setLeaderboardError(null);
-    tauriClient
+    zahooClient
       .conversationLeaderboard(conversation.id)
       .then((res) => {
         if (!cancelled) {
@@ -288,9 +288,9 @@ export function VaultInspector({
   }, [open, conversation.id, leaderboardRevision, conversation.members.length]);
 
   useEffect(() => {
-    if (!open || typeof tauriClient.conversationListSharedItems !== "function") return;
+    if (!open || typeof zahooClient.conversationListSharedItems !== "function") return;
     let cancelled = false;
-    tauriClient
+    zahooClient
       .conversationListSharedItems(conversation.id)
       .then((res) => {
         if (!cancelled) {
@@ -541,7 +541,7 @@ export function VaultInspector({
                 type="button"
                 disabled={bgBusy}
                 onClick={async () => {
-                  const filePath = await tauriClient.pickBackgroundImageFile();
+                  const filePath = await zahooClient.pickBackgroundImageFile();
                   if (!filePath) return;
                   setBgError(null);
                   setBgBusy(true);
