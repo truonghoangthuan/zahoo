@@ -1,7 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 
 // Valid 1x1 PNG buffer for file upload tests.
-export const ONE_BY_ONE_PNG_BUFFER = Buffer.from(
+// Uses globalThis.Buffer at runtime for Playwright's setInputFiles without requiring @types/node.
+const nodeBuffer = (
+  globalThis as unknown as {
+    Buffer: { from(data: string, encoding: string): Uint8Array };
+  }
+).Buffer;
+export const ONE_BY_ONE_PNG_BUFFER = nodeBuffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64"
 );

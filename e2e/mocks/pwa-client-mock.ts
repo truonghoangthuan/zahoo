@@ -14,6 +14,7 @@ import type {
   ConversationDto,
   DesktopPreferencesDto,
   EmojiPreferencesDto,
+  IdleLockMinutes,
   InitialConversationLoadDto,
   MessageDto,
   OutboxItemDto,
@@ -154,8 +155,10 @@ const initialPoll: PollStateDto = {
   question: "Where should we meet on Friday?",
   allow_multiple: false,
   is_closed: false,
+  closed_by_id: null,
+  closed_by_display_name: null,
   closed_at: null,
-  total_votes: 1,
+  total_voters: 1,
   options: [
     {
       index: 0,
@@ -198,6 +201,7 @@ function makeMessage(overrides: Partial<MessageDto>): MessageDto {
     seen_by: [],
     is_forwarded: false,
     reactions: [],
+    poll: null,
     ...overrides,
   };
 }
@@ -437,8 +441,6 @@ function buildInitialLoad(conversationId: string): InitialConversationLoadDto {
   return {
     messages: [...messages],
     pinned_messages: pinnedByConversation[conversationId] ?? [],
-    outbox_items: [],
-    has_more: false,
   };
 }
 
@@ -476,11 +478,11 @@ export const zahooClient: ZahooClient = {
   authChangePassword: async () => {},
   authRecoveryKeyStatus: async () => ({
     has_recovery_key: false,
-    generated_at: null,
+    updated_at: null,
   }),
   authGenerateRecoveryKey: async () => ({
     recovery_key: "TEST-RECV-KEY1-2345",
-    generated_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
   }),
   authRecoverAccount: async () => {
     sessionState = "unlocked";
@@ -499,7 +501,7 @@ export const zahooClient: ZahooClient = {
         ? { lock_on_windows_lock: opts.lockOnWindowsLock }
         : {}),
       ...(opts.idleLockMinutes !== undefined
-        ? { idle_lock_minutes: opts.idleLockMinutes }
+        ? { idle_lock_minutes: opts.idleLockMinutes as IdleLockMinutes }
         : {}),
       ...(opts.notificationSoundEnabled !== undefined
         ? { notification_sound_enabled: opts.notificationSoundEnabled }
@@ -538,7 +540,7 @@ export const zahooClient: ZahooClient = {
     return dto;
   },
   quickReactionsSet: async (emojis) => {
-    quickReactionEmojis = [...emojis];
+    quickReactionEmojis = emojis ? [...emojis] : [];
     const dto: EmojiPreferencesDto = {
       quick_send_emojis: { ...quickSendEmojis },
       quick_reaction_emojis: [...quickReactionEmojis],
@@ -547,7 +549,10 @@ export const zahooClient: ZahooClient = {
     return dto;
   },
   profileUpdate: async (displayName) => {
-    currentProfile = { ...currentProfile, display_name: displayName };
+    currentProfile = {
+      ...currentProfile,
+      display_name: displayName ?? currentProfile.display_name,
+    };
     emit("session:profile_updated", currentProfile);
     return currentProfile;
   },
@@ -637,15 +642,20 @@ export const zahooClient: ZahooClient = {
   messageListAround: async (conversationId) => [
     ...(messagesByConversation[conversationId] ?? []),
   ],
-  searchMessages: async () => [],
-  conversationListSharedItems: async () => ({
+  searchMessages: async () => ({
+    hits: [],
+    total_matches: 0,
+    synced_conversations: 0,
+  }),
+  conversationListSharedItems: async (conversationId) => ({
+    conversation_id: conversationId,
     media: [],
     files: [],
     links: [],
   }),
-  conversationLeaderboard: async () => ({
+  conversationLeaderboard: async (conversationId) => ({
+    conversation_id: conversationId,
     total_messages: 0,
-    total_reactions: 0,
     entries: [],
   }),
   bookmarkToggle: async (_conversationId, messageId): Promise<BookmarkToggleResultDto> => {
@@ -771,17 +781,17 @@ export const zahooClient: ZahooClient = {
   messagePin: async (conversationId, messageId) => {
     const msgs = messagesByConversation[conversationId] ?? [];
     const target = msgs.find((m) => m.id === messageId);
-    if (target) target.is_pinned = true;
+    if (!target) {
+      throw { code: "NOT_FOUND", message: "Message not found" };
+    }
+    target.is_pinned = true;
     const pinned: PinnedMessageDto = {
-      message_id: messageId,
       conversation_id: conversationId,
-      sender_id: target?.sender_id ?? currentProfile.id,
-      sender_display_name: target?.sender_display_name ?? currentProfile.display_name,
-      text: target?.text ?? null,
-      has_attachment: Boolean(target?.attachment),
-      pinned_at: new Date().toISOString(),
+      message_id: messageId,
       pinned_by_id: currentProfile.id,
       pinned_by_display_name: currentProfile.display_name,
+      pinned_at: new Date().toISOString(),
+      message: { ...target },
     };
     pinnedByConversation[conversationId] = [
       ...(pinnedByConversation[conversationId] ?? []),
@@ -861,8 +871,10 @@ export const zahooClient: ZahooClient = {
         question,
         allow_multiple: allowMultiple,
         is_closed: false,
+        closed_by_id: null,
+        closed_by_display_name: null,
         closed_at: null,
-        total_votes: 0,
+        total_voters: 0,
         options: options.map((label, index) => ({
           index,
           label,
@@ -897,7 +909,7 @@ export const zahooClient: ZahooClient = {
         item.link_preview,
         item.reply_quote_text,
         item.attachment_is_spoiler,
-        item.pasted_blob_id,
+        item.pasted_blob_id ?? undefined,
         item.attachment_width,
         item.attachment_height
       );
@@ -915,7 +927,11 @@ export const zahooClient: ZahooClient = {
     current_version: "1.5.0",
     latest_version: null,
     release_notes: null,
+    published_at: null,
     progress_percent: null,
+    downloaded_bytes: null,
+    total_bytes: null,
+    error_code: null,
     error_message: null,
   }),
   updateCheck: async () => ({
@@ -923,7 +939,11 @@ export const zahooClient: ZahooClient = {
     current_version: "1.5.0",
     latest_version: null,
     release_notes: null,
+    published_at: null,
     progress_percent: null,
+    downloaded_bytes: null,
+    total_bytes: null,
+    error_code: null,
     error_message: null,
   }),
   updateInstall: async () => ({
@@ -931,7 +951,11 @@ export const zahooClient: ZahooClient = {
     current_version: "1.5.0",
     latest_version: null,
     release_notes: null,
+    published_at: null,
     progress_percent: null,
+    downloaded_bytes: null,
+    total_bytes: null,
+    error_code: null,
     error_message: null,
   }),
 
@@ -1040,9 +1064,9 @@ export const zahooClient: ZahooClient = {
   // Phone Drop (desktop-only stubs)
   phoneDropStatus: async () => ({
     paired: false,
-    pair_id: null,
-    drop_url: null,
-    expires_at: null,
+    channel_id: null,
+    drop_base_url: null,
+    created_at: null,
   }),
   phoneDropPairCreate: async () => {
     throw { code: "UNSUPPORTED", message: "Phone Drop is desktop-only" };
@@ -1065,8 +1089,7 @@ export const zahooClient: ZahooClient = {
 
   // Bug Reporting
   bugReportSubmit: async () => ({
-    issue_number: 1,
-    issue_url: "https://github.com/example/zahoo/issues/1",
+    submitted_at: new Date().toISOString(),
   }),
 
   // PWA extensions
