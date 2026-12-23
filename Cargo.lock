@@ -5957,6 +5957,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "zahoo-crypto-wasm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.2.17",
+ "hex",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "uuid",
+ "wasm-bindgen",
+ "zahoo-crypto",
+ "zeroize",
+]
+
+[[package]]
 name = "zbus"
 version = "5.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

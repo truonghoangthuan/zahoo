@@ -2,5 +2,6 @@
 resolver = "2"
 members = [
   "crates/zahoo-crypto",
+  "crates/zahoo-crypto-wasm",
   "src-tauri",
 ]
