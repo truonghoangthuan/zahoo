@@ -43,6 +43,8 @@ export default defineConfig({
       ".worktrees/**",
       "**/e2e/**",
       "crates/zahoo-crypto-wasm/tests/**",
+      "src-pwa/**",
+      "supabase/functions/**",
     ],
   },
 });

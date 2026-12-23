@@ -155,7 +155,7 @@ export function toWorkerError(err: unknown): { code: string; message: string } {
   if (err instanceof Error) {
     const code =
       typeof (err as { code?: unknown }).code === "string"
-        ? (err as { code: string }).code
+        ? (err as unknown as { code: string }).code
         : err.message === "VERIFICATION_FAILED" ||
             err.message === "SESSION_LOCKED" ||
             err.message === "NOT_AUTHENTICATED"
