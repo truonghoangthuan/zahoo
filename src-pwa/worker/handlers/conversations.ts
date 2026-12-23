@@ -510,6 +510,7 @@ export async function handleConversationLeaveGroup(
       nextEpoch,
       wrapped
     );
+    await state.evictConversationCaches(conv.id);
     state.emit("realtime:conversation_removed", { conversation_id: conv.id });
   } finally {
     zeroizeBytes(newEpochKey);

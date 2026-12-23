@@ -1013,6 +1013,16 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
     })) as { id: string; reply_to: { message_id: string } };
     expect(reply.reply_to.message_id).toBe(msg1.id);
 
+    // Edit reply preserves reply_to_message_id and quoted_text
+    const editedReply = (await bob.dispatch("message_edit", {
+      messageId: reply.id,
+      newText: "hi alice edited",
+    })) as { text: string; is_edited: boolean; reply_to: { message_id: string; quoted_text: string } | null };
+    expect(editedReply.is_edited).toBe(true);
+    expect(editedReply.text).toBe("hi alice edited");
+    expect(editedReply.reply_to?.message_id).toBe(msg1.id);
+    expect(editedReply.reply_to?.quoted_text).toBe("hello bob");
+
     // Edit
     const edited = (await alice.dispatch("message_edit", {
       messageId: msg1.id,
@@ -1268,9 +1278,16 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
       .map((k) => k.recipient_id);
     expect(epoch2Recipients).toContain(carolProf.id);
     expect(epoch2Recipients).not.toContain(bobProf.id);
+
+    // Carol leaving evicts epochKeyCache & persisted epoch_keys for that conversation
+    await carol.dispatch("conversation_leave_group", { conversationId: group.id });
+    expect(carol.getEpochKeyForTest(group.id, 1)).toBeNull();
+    expect(carol.getEpochKeyForTest(group.id, 2)).toBeNull();
+    const carolStored = await carolVault.loadSession();
+    expect(carolStored?.epoch_keys[group.id]).toBeUndefined();
   });
 
-  it("gates link_preview_fetch behind generate_link_previews preference", async () => {
+  it("gates link_preview_fetch behind generate_link_previews preference and persists flags across restore", async () => {
     const alice = makeRuntime(mock.fetchImpl, aliceVault);
     await alice.dispatch("auth_register", { username: "alice", password: "pw1", displayName: "Alice" });
 
@@ -1279,12 +1296,41 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
     expect(off).toBeNull();
     expect(mock.db.linkPreviewCalls).toBe(0);
 
-    // Enable -> calls Edge Function
-    await alice.dispatch("preferences_update", { generateLinkPreviews: true });
+    // Enable -> calls Edge Function and persists across worker restart
+    await alice.dispatch("preferences_update", {
+      generateLinkPreviews: true,
+      sendReadReceipts: false,
+      showTypingIndicators: false,
+      notificationPrivacy: "full_preview",
+      shareLastActive: false,
+    });
     const on = (await alice.dispatch("link_preview_fetch", { url: "https://example.com" })) as {
       title: string;
     };
     expect(on.title).toBe("Example Title");
     expect(mock.db.linkPreviewCalls).toBe(1);
+
+    // Lock gate blocks preferences_update
+    await alice.dispatch("auth_lock_session", {});
+    await expect(
+      alice.dispatch("preferences_update", { generateLinkPreviews: false })
+    ).rejects.toMatchObject({ code: "SESSION_LOCKED" });
+
+    // Restore in a fresh runtime preserves all preference flags
+    const alice2 = makeRuntime(mock.fetchImpl, aliceVault);
+    await alice2.dispatch("auth_restore_session", {});
+    await alice2.dispatch("auth_unlock_session", { password: "pw1" });
+    const restoredPrefs = (await alice2.dispatch("preferences_get", {})) as {
+      generate_link_previews: boolean;
+      send_read_receipts: boolean;
+      show_typing_indicators: boolean;
+      notification_privacy: string;
+      share_last_active: boolean;
+    };
+    expect(restoredPrefs.generate_link_previews).toBe(true);
+    expect(restoredPrefs.send_read_receipts).toBe(false);
+    expect(restoredPrefs.show_typing_indicators).toBe(false);
+    expect(restoredPrefs.notification_privacy).toBe("full_preview");
+    expect(restoredPrefs.share_last_active).toBe(false);
   });
 });

@@ -36,6 +36,8 @@ export async function handlePreferencesUpdate(
     manuallyUnreadConversationIds?: string[];
   }
 ): Promise<DesktopPreferencesDto> {
+  const { session } = state.requireUnlockedSession();
+
   if (params.notificationPrivacy !== undefined) {
     state.notificationPrivacy = params.notificationPrivacy;
   }
@@ -53,72 +55,76 @@ export async function handlePreferencesUpdate(
   }
   if (params.shareLastActive !== undefined) {
     state.shareLastActive = params.shareLastActive;
-    if (state.session) {
-      const token = await state.ensureFreshAccessToken();
-      await state.postgrest.rpcSetLastActiveSharing(token, params.shareLastActive).catch(() => {});
-      state.realtime.setShareLastActive(state.session.user_id, params.shareLastActive);
-    }
+    const token = await state.ensureFreshAccessToken();
+    await state.postgrest.rpcSetLastActiveSharing(token, params.shareLastActive).catch(() => {});
+    state.realtime.setShareLastActive(session.user_id, params.shareLastActive);
   }
 
-  if (state.session) {
-    let next = { ...state.session };
-    if (params.idleLockMinutes !== undefined) {
-      next.idle_lock_minutes = params.idleLockMinutes;
-      next.last_active_at_ms = state.now();
+  let next = {
+    ...session,
+    notification_privacy: state.notificationPrivacy,
+    notification_sound_enabled: state.notificationSoundEnabled,
+    send_read_receipts: state.sendReadReceipts,
+    show_typing_indicators: state.showTypingIndicators,
+    generate_link_previews: state.generateLinkPreviews,
+    share_last_active: state.shareLastActive,
+  };
+  if (params.idleLockMinutes !== undefined) {
+    next.idle_lock_minutes = params.idleLockMinutes;
+    next.last_active_at_ms = state.now();
+  }
+  if (params.conversationAlertModes !== undefined) {
+    next.conversation_alert_modes = { ...params.conversationAlertModes };
+  }
+  if (params.archivedConversationIds !== undefined) {
+    next.archived_conversation_ids = [...params.archivedConversationIds];
+  }
+  if (params.pinnedConversationIds !== undefined) {
+    next.pinned_conversation_ids = [...params.pinnedConversationIds];
+  }
+  if (params.manuallyUnreadConversationIds !== undefined) {
+    next.manually_unread_conversation_ids = [...params.manuallyUnreadConversationIds];
+  }
+  if (params.timedMutes !== undefined) {
+    const tm: Record<string, number> = {};
+    for (const [cid, dto] of Object.entries(params.timedMutes)) {
+      const ms = Date.parse(dto.muted_until);
+      if (Number.isFinite(ms)) tm[cid] = ms;
     }
-    if (params.conversationAlertModes !== undefined) {
-      next.conversation_alert_modes = { ...params.conversationAlertModes };
-    }
-    if (params.archivedConversationIds !== undefined) {
-      next.archived_conversation_ids = [...params.archivedConversationIds];
-    }
-    if (params.pinnedConversationIds !== undefined) {
-      next.pinned_conversation_ids = [...params.pinnedConversationIds];
-    }
-    if (params.manuallyUnreadConversationIds !== undefined) {
-      next.manually_unread_conversation_ids = [...params.manuallyUnreadConversationIds];
-    }
-    if (params.timedMutes !== undefined) {
-      const tm: Record<string, number> = {};
-      for (const [cid, dto] of Object.entries(params.timedMutes)) {
-        const ms = Date.parse(dto.muted_until);
-        if (Number.isFinite(ms)) tm[cid] = ms;
-      }
-      next.timed_mutes = tm;
-    }
-    state.session = next;
-    await state.vault.saveSession(next);
+    next.timed_mutes = tm;
+  }
+  state.session = next;
+  await state.vault.saveSession(next);
 
-    if (
-      params.conversationAlertModes !== undefined ||
-      params.archivedConversationIds !== undefined ||
-      params.pinnedConversationIds !== undefined ||
-      params.manuallyUnreadConversationIds !== undefined ||
-      params.timedMutes !== undefined
-    ) {
-      const alertModes = (next.conversation_alert_modes ?? {}) as Record<
-        string,
-        ConversationAlertMode
-      >;
-      const mutedIds = Object.entries(alertModes)
-        .filter(([, m]) => m === "muted")
-        .map(([cid]) => cid);
-      const timedMutes: Record<string, TimedMuteDto> = {};
-      for (const [cid, untilMs] of Object.entries(next.timed_mutes ?? {})) {
-        timedMutes[cid] = {
-          muted_until: new Date(untilMs).toISOString(),
-          previous_mode: "all",
-        };
-      }
-      state.emit("preferences:conversation_organization_updated", {
-        conversation_alert_modes: alertModes,
-        muted_conversation_ids: mutedIds,
-        timed_mutes: timedMutes,
-        archived_conversation_ids: next.archived_conversation_ids,
-        pinned_conversation_ids: next.pinned_conversation_ids,
-        manually_unread_conversation_ids: next.manually_unread_conversation_ids,
-      });
+  if (
+    params.conversationAlertModes !== undefined ||
+    params.archivedConversationIds !== undefined ||
+    params.pinnedConversationIds !== undefined ||
+    params.manuallyUnreadConversationIds !== undefined ||
+    params.timedMutes !== undefined
+  ) {
+    const alertModes = (next.conversation_alert_modes ?? {}) as Record<
+      string,
+      ConversationAlertMode
+    >;
+    const mutedIds = Object.entries(alertModes)
+      .filter(([, m]) => m === "muted")
+      .map(([cid]) => cid);
+    const timedMutes: Record<string, TimedMuteDto> = {};
+    for (const [cid, untilMs] of Object.entries(next.timed_mutes ?? {})) {
+      timedMutes[cid] = {
+        muted_until: new Date(untilMs).toISOString(),
+        previous_mode: "all",
+      };
     }
+    state.emit("preferences:conversation_organization_updated", {
+      conversation_alert_modes: alertModes,
+      muted_conversation_ids: mutedIds,
+      timed_mutes: timedMutes,
+      archived_conversation_ids: next.archived_conversation_ids,
+      pinned_conversation_ids: next.pinned_conversation_ids,
+      manually_unread_conversation_ids: next.manually_unread_conversation_ids,
+    });
   }
 
   return state.preferencesDto();

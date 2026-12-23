@@ -174,6 +174,12 @@ export class WorkerState {
     this.clearRawKeys();
     this.session = session;
     this.lockedStub = null;
+    this.notificationPrivacy = session.notification_privacy ?? "sealed";
+    this.notificationSoundEnabled = session.notification_sound_enabled ?? true;
+    this.sendReadReceipts = session.send_read_receipts ?? true;
+    this.showTypingIndicators = session.show_typing_indicators ?? true;
+    this.generateLinkPreviews = session.generate_link_previews ?? false;
+    this.shareLastActive = session.share_last_active ?? true;
     this.x25519Priv = base64ToBytes(session.x25519_private_b64);
     this.ed25519Priv = base64ToBytes(session.ed25519_private_b64);
     // Hydrate epoch keys into RAM cache
@@ -302,6 +308,36 @@ export class WorkerState {
           [conversationId]: byConv,
         },
       };
+      await this.vault.saveSession(this.session);
+    }
+  }
+
+  async evictConversationCaches(conversationId: string): Promise<void> {
+    const prefix = `${conversationId}:`;
+    for (const [k, buf] of this.epochKeyCache.entries()) {
+      if (k.startsWith(prefix)) {
+        zeroizeBytes(buf);
+        this.epochKeyCache.delete(k);
+      }
+    }
+    const mediaPrefix = `zahoo-media://chat/${conversationId}/`;
+    for (const [uri, entry] of this.mediaCache.entries()) {
+      if (uri.startsWith(mediaPrefix)) {
+        zeroizeBytes(entry.bytes);
+        this.mediaCacheBytes = Math.max(0, this.mediaCacheBytes - entry.bytes.byteLength);
+        this.mediaCache.delete(uri);
+      }
+    }
+    for (const uri of this.mediaMetaCache.keys()) {
+      if (uri.startsWith(mediaPrefix)) {
+        this.mediaMetaCache.delete(uri);
+      }
+    }
+    this.conversationCache.delete(conversationId);
+    if (this.session && this.session.epoch_keys[conversationId]) {
+      const nextEpochKeys = { ...this.session.epoch_keys };
+      delete nextEpochKeys[conversationId];
+      this.session = { ...this.session, epoch_keys: nextEpochKeys };
       await this.vault.saveSession(this.session);
     }
   }

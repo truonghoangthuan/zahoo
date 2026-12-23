@@ -38,6 +38,12 @@ export interface VaultSessionRecord {
   quick_reaction_emojis: string[];
   local_read_watermarks: Record<string, string>;
   outbox_items: Record<string, unknown>[];
+  notification_privacy?: "sealed" | "sender_only" | "full_preview";
+  notification_sound_enabled?: boolean;
+  send_read_receipts?: boolean;
+  show_typing_indicators?: boolean;
+  generate_link_previews?: boolean;
+  share_last_active?: boolean;
   is_locked: boolean;
   last_active_at_ms: number;
 }

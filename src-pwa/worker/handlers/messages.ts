@@ -523,38 +523,41 @@ export async function handleMessageSend(
   }
 
   if (mediaBytes) {
-    const encMedia = encryptMedia(conv.id, messageId, conv.current_epoch, mediaBytes, ek);
-    mediaObjectPath = `${conv.id}/${messageId}.enc`;
-    await state.storage.uploadStorageObject(
-      token,
-      "chat-media",
-      mediaObjectPath,
-      "application/octet-stream",
-      encMedia.ciphertext
-    );
-    attachmentMeta = {
-      mime_type: mimeType,
-      file_name: fileName,
-      size_bytes: mediaBytes.byteLength,
-      media_nonce: encMedia.media_nonce_b64,
-      media_sha256: encMedia.media_sha256_hex,
-      is_spoiler: Boolean(params.attachmentIsSpoiler),
-      ...(width !== null ? { width } : {}),
-      ...(height !== null ? { height } : {}),
-    };
-    const uri = `zahoo-media://chat/${conv.id}/${messageId}`;
-    state.mediaMetaCache.set(uri, {
-      mimeType,
-      nonceB64: encMedia.media_nonce_b64,
-      sha256Hex: encMedia.media_sha256_hex,
-      epoch: conv.current_epoch,
-      conversationId: conv.id,
-      messageId,
-      objectPath: mediaObjectPath,
-    });
-    if (params.pastedBlobId && staged) {
-      zeroizeBytes(staged.bytes);
-      state.stagedFiles.delete(params.pastedBlobId);
+    try {
+      const encMedia = encryptMedia(conv.id, messageId, conv.current_epoch, mediaBytes, ek);
+      mediaObjectPath = `${conv.id}/${messageId}.enc`;
+      await state.storage.uploadStorageObject(
+        token,
+        "chat-media",
+        mediaObjectPath,
+        "application/octet-stream",
+        encMedia.ciphertext
+      );
+      attachmentMeta = {
+        mime_type: mimeType,
+        file_name: fileName,
+        size_bytes: mediaBytes.byteLength,
+        media_nonce: encMedia.media_nonce_b64,
+        media_sha256: encMedia.media_sha256_hex,
+        is_spoiler: Boolean(params.attachmentIsSpoiler),
+        ...(width !== null ? { width } : {}),
+        ...(height !== null ? { height } : {}),
+      };
+      const uri = `zahoo-media://chat/${conv.id}/${messageId}`;
+      state.mediaMetaCache.set(uri, {
+        mimeType,
+        nonceB64: encMedia.media_nonce_b64,
+        sha256Hex: encMedia.media_sha256_hex,
+        epoch: conv.current_epoch,
+        conversationId: conv.id,
+        messageId,
+        objectPath: mediaObjectPath,
+      });
+    } finally {
+      zeroizeBytes(mediaBytes);
+      if (params.pastedBlobId && staged) {
+        state.stagedFiles.delete(params.pastedBlobId);
+      }
     }
   }
 
@@ -606,11 +609,34 @@ export async function handleMessageEdit(
   const ek = await resolveEpochKey(state, existing.conversation_id, existing.epoch);
   if (!ek) throw new WorkerError("MISSING_EPOCH_KEY", "Epoch key unavailable");
 
+  let nextEnvelope: Record<string, unknown> = { text: params.newText, attachment: null };
+  if (existing.nonce && existing.ciphertext && existing.signature) {
+    const profiles = await ensureProfiles(state, [existing.sender_id]);
+    const sender = profiles.get(existing.sender_id);
+    if (sender) {
+      try {
+        const decrypted = verifyDecryptMessage(
+          existing.conversation_id,
+          existing.id,
+          existing.epoch,
+          existing.nonce,
+          existing.ciphertext,
+          existing.signature,
+          ek,
+          sender.public_sign_key
+        );
+        nextEnvelope = { ...decrypted, text: params.newText };
+      } catch {
+        throw new WorkerError("VERIFICATION_FAILED", "Existing message failed verification");
+      }
+    }
+  }
+
   const payload = encryptMessage(
     existing.conversation_id,
     existing.id,
     existing.epoch,
-    { text: params.newText, attachment: null },
+    nextEnvelope,
     ek,
     ed25519Priv
   );
