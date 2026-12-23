@@ -3,6 +3,7 @@ import type {
   ConversationMemberDto,
 } from "../../../src/lib/types";
 import {
+  encryptChatBackground,
   encryptGroupTopic,
   encryptMessage,
   generateEpochKey,
@@ -406,18 +407,175 @@ export async function handleConversationUpdateGroupTopic(
   return dto;
 }
 
+export function validateBgObjectPath(
+  conversationId: string,
+  bgId: string,
+  objectPath: string
+): boolean {
+  return objectPath === `${conversationId}/bg_${bgId}.enc`;
+}
+
+function extensionForImageMime(mimeType: string, fileName: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("png")) return "png";
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  const dot = fileName.lastIndexOf(".");
+  if (dot >= 0) {
+    const ext = fileName.slice(dot + 1).toLowerCase();
+    if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) return ext === "jpeg" ? "jpg" : ext;
+  }
+  return "png";
+}
+
 export async function handleConversationUpdateGroupAvatar(
   state: WorkerState,
-  params: { conversationId: string; avatarFilePath: string | null }
+  params: { conversationId: string; avatarFilePath: string | null; pastedBlobId?: string | null }
 ): Promise<ConversationDto> {
   state.requireUnlockedSession();
   const token = await state.ensureFreshAccessToken();
+  let avatarPath: string | null = params.avatarFilePath ? params.avatarFilePath : null;
+  if (params.pastedBlobId) {
+    const staged = state.stagedFiles.get(params.pastedBlobId);
+    if (!staged) throw new WorkerError("NOT_FOUND", "Staged avatar file not found");
+    const ext = extensionForImageMime(staged.mimeType, staged.fileName);
+    const objectPath = `groups/${params.conversationId}/${crypto.randomUUID()}.${ext}`;
+    try {
+      await state.storage.uploadStorageObject(
+        token,
+        "avatars",
+        objectPath,
+        staged.mimeType || "image/png",
+        staged.bytes
+      );
+      avatarPath = objectPath;
+    } finally {
+      zeroizeBytes(staged.bytes);
+      state.stagedFiles.delete(params.pastedBlobId);
+    }
+  }
   const updated = await state.postgrest.rpcUpdateGroupAvatar(
     token,
     params.conversationId,
-    params.avatarFilePath ? params.avatarFilePath : null
+    avatarPath
   );
-  return buildConversationDto(state, updated);
+  const dto = await buildConversationDto(state, updated);
+  state.emit("realtime:conversation_updated", dto);
+  return dto;
+}
+
+export async function handleConversationSetBackground(
+  state: WorkerState,
+  params: {
+    conversationId: string;
+    imageFilePath?: string | null;
+    pastedBlobId?: string | null;
+  }
+): Promise<ConversationDto> {
+  const { ed25519Priv } = state.requireUnlockedSession();
+  const token = await state.ensureFreshAccessToken();
+  const conv = await state.postgrest.getConversationById(token, params.conversationId);
+  const ek = await resolveEpochKey(state, conv.id, conv.current_epoch);
+  if (!ek) throw new WorkerError("MISSING_EPOCH_KEY", "Epoch key unavailable");
+
+  const noticeId = crypto.randomUUID();
+  const makeNotice = (isReset: boolean) => {
+    const enc = encryptMessage(
+      conv.id,
+      noticeId,
+      conv.current_epoch,
+      { text: null, attachment: null, system_notice: { kind: "chat_background_changed", is_reset: isReset } },
+      ek,
+      ed25519Priv
+    );
+    return {
+      notice_id: noticeId,
+      epoch: conv.current_epoch,
+      nonce: enc.nonce,
+      ciphertext: enc.ciphertext,
+      signature: enc.signature,
+    };
+  };
+
+  if (!params.pastedBlobId && !params.imageFilePath) {
+    const prevObjectPath =
+      conv.bg_id && conv.bg_object_path && validateBgObjectPath(conv.id, conv.bg_id, conv.bg_object_path)
+        ? conv.bg_object_path
+        : null;
+    const updated = await state.postgrest.rpcSetConversationBackground(
+      token,
+      conv.id,
+      {
+        bg_id: null,
+        bg_epoch: null,
+        bg_object_path: null,
+        bg_nonce: null,
+        bg_ciphertext: null,
+        bg_signature: null,
+      },
+      makeNotice(true)
+    );
+    if (prevObjectPath) {
+      await state.storage.deleteStorageObject(token, "chat-media", prevObjectPath).catch(() => {});
+    }
+    state.conversationCache.set(conv.id, updated);
+    const dto = await buildConversationDto(state, updated);
+    state.emit("realtime:conversation_updated", dto);
+    return dto;
+  }
+
+  const blobId = params.pastedBlobId ?? null;
+  if (!blobId) {
+    throw new WorkerError("UNSUPPORTED_ON_PWA", "Use browser file upload for chat background");
+  }
+  const staged = state.stagedFiles.get(blobId);
+  if (!staged) {
+    throw new WorkerError("NOT_FOUND", "Staged background image not found");
+  }
+  const bgId = crypto.randomUUID();
+  const objectPath = `${conv.id}/bg_${bgId}.enc`;
+  const mimeType = staged.mimeType || "image/png";
+  const { session } = state.requireUnlockedSession();
+  try {
+    const encrypted = encryptChatBackground(
+      conv.id,
+      bgId,
+      session.user_id,
+      conv.current_epoch,
+      mimeType,
+      staged.bytes,
+      ek,
+      ed25519Priv
+    );
+    await state.storage.uploadStorageObject(
+      token,
+      "chat-media",
+      objectPath,
+      "application/octet-stream",
+      encrypted.media_ciphertext
+    );
+    const updated = await state.postgrest.rpcSetConversationBackground(
+      token,
+      conv.id,
+      {
+        bg_id: bgId,
+        bg_epoch: conv.current_epoch,
+        bg_object_path: objectPath,
+        bg_nonce: encrypted.meta_nonce,
+        bg_ciphertext: encrypted.meta_ciphertext,
+        bg_signature: encrypted.meta_signature,
+      },
+      makeNotice(false)
+    );
+    state.conversationCache.set(conv.id, updated);
+    const dto = await buildConversationDto(state, updated);
+    state.emit("realtime:conversation_updated", dto);
+    return dto;
+  } finally {
+    zeroizeBytes(staged.bytes);
+    state.stagedFiles.delete(blobId);
+  }
 }
 
 export async function handleConversationAddGroupMember(

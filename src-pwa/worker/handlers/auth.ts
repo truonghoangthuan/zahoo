@@ -369,12 +369,34 @@ export async function handleAuthRecoverAccount(
 
 export async function handleProfileUpdate(
   state: WorkerState,
-  params: { displayName?: string; avatarFilePath?: string }
+  params: { displayName?: string; avatarFilePath?: string; pastedBlobId?: string | null }
 ): Promise<UserProfileDto> {
   const { session } = state.requireUnlockedSession();
   const token = await state.ensureFreshAccessToken();
+  let avatarPath: string | undefined;
+  if (params.pastedBlobId) {
+    const staged = state.stagedFiles.get(params.pastedBlobId);
+    if (!staged) throw new WorkerError("NOT_FOUND", "Staged avatar file not found");
+    const lower = (staged.mimeType || "").toLowerCase();
+    const ext = lower.includes("png") ? "png" : lower.includes("webp") ? "webp" : "jpg";
+    const objectPath = `${session.user_id}/${crypto.randomUUID()}.${ext}`;
+    try {
+      await state.storage.uploadStorageObject(
+        token,
+        "avatars",
+        objectPath,
+        staged.mimeType || "image/png",
+        staged.bytes
+      );
+      avatarPath = objectPath;
+    } finally {
+      zeroizeBytes(staged.bytes);
+      state.stagedFiles.delete(params.pastedBlobId);
+    }
+  }
   const updated = await state.postgrest.updateProfile(token, session.user_id, {
     display_name: params.displayName,
+    ...(avatarPath !== undefined ? { avatar_path: avatarPath } : {}),
   });
   const next: VaultSessionRecord = {
     ...session,

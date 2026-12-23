@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   ChevronDown,
   ChevronRight,
@@ -100,7 +101,7 @@ function LeaderboardAvatar({
   }, [avatarUrl]);
   if (avatarUrl && !failed) {
     return (
-      <img
+      <ResolvedImage
         src={avatarUrl}
         alt={displayName}
         decoding="async"
@@ -430,7 +431,7 @@ export function VaultInspector({
         {conversation.is_group && (conversation.avatar_url || conversation.topic) && (
           <section className="p-4 flex items-center gap-3">
             {conversation.avatar_url ? (
-              <img
+              <ResolvedImage
                 src={conversation.avatar_url}
                 alt={conversation.name ?? "Group avatar"}
                 decoding="async"
@@ -528,7 +529,7 @@ export function VaultInspector({
                 </p>
               </div>
               {conversation.background_url && (
-                <img
+                <ResolvedImage
                   src={conversation.background_url}
                   alt="Current chat background preview"
                   decoding="async"

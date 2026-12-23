@@ -129,10 +129,24 @@ export const sharedBrowserMediaCache = new BrowserMediaCache(
     : { maxEntries: WIDE_MEDIA_MAX_ENTRIES, maxBytes: WIDE_MEDIA_MAX_BYTES }
 );
 
-function parseConversationIdFromMediaUri(uri: string): string | undefined {
+export function parseConversationIdFromMediaUri(uri: string): string | undefined {
   try {
     const parsed = new URL(uri);
     const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length === 0) return undefined;
+    // Strip leading host-like segments if they slipped into pathname.
+    const host = parsed.hostname.toLowerCase();
+    if (host === "chat" || host === "bg" || host === "avatar" || host === "localhost") {
+      return segments[0] || undefined;
+    }
+    if (
+      segments[0] === "chat" ||
+      segments[0] === "bg" ||
+      segments[0] === "avatar" ||
+      segments[0] === "localhost"
+    ) {
+      return segments[1] || undefined;
+    }
     return segments[0] || undefined;
   } catch {
     return undefined;

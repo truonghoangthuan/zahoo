@@ -269,7 +269,7 @@ export function validateAttachmentPath(
   const dotIdx = fileName.lastIndexOf(".");
   const ext = dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "";
   const previewKind: AttachmentPreviewKind =
-    ext === "mp4" || ext === "webm"
+    ext === "mp4" || ext === "webm" || ext === "mov"
       ? "video"
       : ["png", "jpg", "jpeg", "webp", "gif"].includes(ext)
       ? "image"

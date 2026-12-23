@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
 import { zahooClient, extractErrorMessage } from "../../lib/client";
+import { useResolvedMediaUrl } from "../../lib/media-url";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
@@ -44,6 +45,11 @@ export function MediaViewer({
   const [prevSpoilerResetVersion, setPrevSpoilerResetVersion] = useState(spoilerResetVersion);
   const [videoError, setVideoError] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const resolvedMedia = useResolvedMediaUrl(attachment.media_url, {
+    kind: isVideo ? "video" : "image",
+    sizeBytes: attachment.size_bytes,
+  });
+  const mediaSrc = resolvedMedia.src ?? undefined;
 
   useEffect(() => {
     setVideoError(false);
@@ -184,7 +190,7 @@ export function MediaViewer({
         onClick={(e) => e.stopPropagation()}
       >
         <img
-          src={attachment.media_url ?? undefined}
+          src={mediaSrc}
           alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
           decoding="async"
           onDoubleClick={(e) => {
@@ -311,7 +317,7 @@ export function MediaViewer({
           ) : (
             <video
               ref={videoRef}
-              src={attachment.media_url ?? undefined}
+              src={mediaSrc}
               controls={!isSpoilerBlurred}
               preload="metadata"
               onError={() => setVideoError(true)}
@@ -376,7 +382,7 @@ export function MediaViewer({
           {isSpoilerBlurred ? (
             <>
               <img
-                src={attachment.media_url ?? undefined}
+                src={mediaSrc}
                 alt={formatSpoilerMediaLabel(attachment.mime_type)}
                 decoding="async"
                 className="w-full h-full object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none"
@@ -415,7 +421,7 @@ export function MediaViewer({
                 aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
               >
                 <img
-                  src={attachment.media_url ?? undefined}
+                  src={mediaSrc}
                   alt={attachment.file_name}
                   decoding="async"
                   className="w-full h-full object-cover"

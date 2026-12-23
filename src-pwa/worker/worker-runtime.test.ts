@@ -867,6 +867,29 @@ function createMockSupabase() {
       return jsonResp(0);
     }
 
+    if (path === "/rest/v1/rpc/set_conversation_background") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        p_conv_id: string;
+        p_bg_id: string | null;
+        p_bg_epoch: number | null;
+        p_bg_object_path: string | null;
+        p_bg_nonce: string | null;
+        p_bg_ciphertext: string | null;
+        p_bg_signature: string | null;
+      };
+      const conv = db.conversations.get(body.p_conv_id);
+      if (!conv) return jsonResp({ error: "not found" }, 404);
+      conv.bg_id = body.p_bg_id;
+      conv.bg_epoch = body.p_bg_epoch;
+      conv.bg_updated_by = body.p_bg_id ? callerId! : null;
+      conv.bg_object_path = body.p_bg_object_path;
+      conv.bg_nonce = body.p_bg_nonce ? hexToBytes(body.p_bg_nonce) : null;
+      conv.bg_ciphertext = body.p_bg_ciphertext ? hexToBytes(body.p_bg_ciphertext) : null;
+      conv.bg_signature = body.p_bg_signature ? hexToBytes(body.p_bg_signature) : null;
+      conv.bg_updated_at = body.p_bg_id ? new Date().toISOString() : null;
+      return jsonResp(serializeConv(conv));
+    }
+
     if (path === "/rest/v1/rpc/upsert_user_encrypted_state") {
       const body = JSON.parse(String(init?.body ?? "{}")) as {
         p_expected_version: number;
@@ -2165,6 +2188,71 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
       });
       await new Promise((r) => setTimeout(r, 30));
       expect(mock.db.pushDndCalls.length).toBeGreaterThan(0);
+    });
+
+    it("encrypts, uploads, and decrypts chat background via zahoo-media://bg/... and fails closed on tampering", async () => {
+      const alice = makeRuntime(mock.fetchImpl, aliceVault);
+      await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      });
+      const conv = (await alice.dispatch("conversation_open_note_to_self")) as {
+        id: string;
+        background_url: string | null;
+      };
+      const bgPlaintext = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42, 43, 44]);
+      const staged = (await alice.dispatch("attachment_stage_pasted_bytes", {
+        bytes: bgPlaintext,
+        fileName: "wall.png",
+        mimeType: "image/png",
+      })) as { paste_id: string };
+
+      const updated = (await alice.dispatch("conversation_set_background", {
+        conversationId: conv.id,
+        pastedBlobId: staged.paste_id,
+      })) as { id: string; background_url: string | null };
+
+      expect(updated.background_url).toMatch(new RegExp(`^zahoo-media://bg/${conv.id}/[^/]+$`));
+      const row = mock.db.conversations.get(conv.id)!;
+      expect(row.bg_object_path).toBe(`${conv.id}/bg_${row.bg_id}.enc`);
+      expect(mock.db.storage.has(`chat-media/${row.bg_object_path}`)).toBe(true);
+
+      const loaded = (await alice.dispatch("load_media_blob", {
+        uri: updated.background_url,
+      })) as { bytes: Uint8Array; mimeType: string };
+      expect(loaded.mimeType).toBe("image/png");
+      expect(Array.from(loaded.bytes)).toEqual(Array.from(bgPlaintext));
+
+      // Tamper signature -> fresh dispatch must fail closed with VERIFICATION_FAILED
+      const savedSig = new Uint8Array(row.bg_signature!);
+      row.bg_signature = new Uint8Array(savedSig.map((b, i) => (i === 0 ? b ^ 0xff : b)));
+      const alice2 = makeRuntime(mock.fetchImpl, aliceVault);
+      await alice2.dispatch("auth_restore_session");
+      await alice2.dispatch("auth_unlock_session", { password: "pw1" });
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      row.bg_signature = savedSig;
+
+      // Tamper ciphertext -> fail closed with VERIFICATION_FAILED
+      const storageKey = `chat-media/${row.bg_object_path}`;
+      const savedCipher = new Uint8Array(mock.db.storage.get(storageKey)!);
+      const tamperedCipher = new Uint8Array(savedCipher);
+      tamperedCipher[0] ^= 0xff;
+      mock.db.storage.set(storageKey, tamperedCipher);
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      mock.db.storage.set(storageKey, savedCipher);
+
+      // Non-canonical bg_object_path -> fail closed with VERIFICATION_FAILED
+      const savedPath = row.bg_object_path;
+      row.bg_object_path = "../escape.enc";
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      row.bg_object_path = savedPath;
     });
   });
 });

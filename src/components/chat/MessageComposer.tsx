@@ -8,7 +8,7 @@ import {
   Smile,
   X,
 } from "lucide-react";
-import { extractErrorMessage, zahooClient } from "../../lib/client";
+import { extractErrorMessage, isPwaClient, zahooClient } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 
@@ -424,6 +424,10 @@ export const MessageComposer = memo(function MessageComposer({
     ((query: string, recents: string[], limit: number) => EmojiCatalogEntry[]) | null
   >(null);
   const [copiedFailedSend, setCopiedFailedSend] = useState(false);
+  const [showPwaAttachMenu, setShowPwaAttachMenu] = useState(false);
+  const pwaMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const pwaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pwaAttachMenuRef = useRef<HTMLDivElement | null>(null);
   const failedCopyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -981,8 +985,28 @@ export const MessageComposer = memo(function MessageComposer({
   return (
     <div
       ref={composerRootRef}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (isPwaClient && !isDragOver) {
+          setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (isPwaClient && e.currentTarget === e.target) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!isPwaClient) return;
+        setIsDragOver(false);
+        const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+        void zahooClient
+          .stageBrowserFiles(files)
+          .then((handles) => stageFilePaths(handles))
+          .catch((err) => setError(`Failed to attach file: ${extractErrorMessage(err)}`));
+      }}
       className="relative px-3 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
     >
       <div className="w-full max-w-4xl mx-auto">
@@ -1220,15 +1244,85 @@ export const MessageComposer = memo(function MessageComposer({
           Aa
         </button>
 
-        <button
-          type="button"
-          onClick={() => void handlePickAttachment()}
-          className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
-          aria-label="Attach file (up to 50 MB)"
-          title="Attach file (up to 50 MB)"
-        >
-          <Paperclip className="w-4 h-4" />
-        </button>
+        {isPwaClient ? (
+          <div ref={pwaAttachMenuRef} className="relative shrink-0">
+            <input
+              ref={pwaMediaInputRef}
+              type="file"
+              accept="image/*,video/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = "";
+                if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+                void zahooClient
+                  .stageBrowserFiles(files)
+                  .then((handles) => stageFilePaths(handles))
+                  .catch((err) => setError(`Failed to attach media: ${extractErrorMessage(err)}`));
+              }}
+            />
+            <input
+              ref={pwaFileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = "";
+                if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+                void zahooClient
+                  .stageBrowserFiles(files)
+                  .then((handles) => stageFilePaths(handles))
+                  .catch((err) => setError(`Failed to attach file: ${extractErrorMessage(err)}`));
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPwaAttachMenu((v) => !v)}
+              className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+              aria-label="Attach file (up to 50 MB)"
+              aria-expanded={showPwaAttachMenu}
+              title="Attach file (up to 50 MB)"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            {showPwaAttachMenu && (
+              <div className="absolute bottom-full left-0 mb-2 z-20 min-w-44 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-elevated)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPwaAttachMenu(false);
+                    pwaMediaInputRef.current?.click();
+                  }}
+                  className="ui-focus-ring-inset w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left"
+                >
+                  Photos &amp; Videos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPwaAttachMenu(false);
+                    pwaFileInputRef.current?.click();
+                  }}
+                  className="ui-focus-ring-inset w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left"
+                >
+                  Files
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handlePickAttachment()}
+            className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+            aria-label="Attach file (up to 50 MB)"
+            title="Attach file (up to 50 MB)"
+          >
+            <Paperclip className="w-4 h-4" />
+          </button>
+        )}
 
         {isGroup && onOpenPollCreator && (
           <button

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   AlertTriangle,
   Clock,
@@ -248,7 +249,7 @@ export function ProfileModal({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="flex items-center gap-4">
             {effectiveAvatarUrl ? (
-              <img
+              <ResolvedImage
                 src={effectiveAvatarUrl}
                 alt={displayName}
                 onError={() => setAvatarFailed(true)}

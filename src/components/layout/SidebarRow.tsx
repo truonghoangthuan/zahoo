@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { Bell, BellOff, Circle, NotebookPen, Pin, Timer, Users } from "lucide-react";
 import type { ConversationDto, PresenceInfoDto, TypingUserDto } from "../../lib/types";
 import { formatDisappearingTimerLabel, formatSidebarTimestamp, getInitials } from "../../lib/formatting";
@@ -122,7 +123,7 @@ export const SidebarRow = memo(function SidebarRow({
       >
         <div className="relative shrink-0">
           {conv.is_group && conv.avatar_url && !groupAvatarFailed ? (
-            <img
+            <ResolvedImage
               src={conv.avatar_url}
               alt={title}
               decoding="async"
@@ -130,7 +131,7 @@ export const SidebarRow = memo(function SidebarRow({
               className="w-9 h-9 rounded-full object-cover"
             />
           ) : showPeerAvatar && peerAvatarUrl ? (
-            <img
+            <ResolvedImage
               src={peerAvatarUrl}
               alt={title}
               decoding="async"

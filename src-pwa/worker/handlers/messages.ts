@@ -27,6 +27,7 @@ import {
   encryptPollVote,
   encryptReaction,
   signPollClose,
+  verifyDecryptChatBackground,
   verifyDecryptMessage,
   verifyDecryptPollVote,
   verifyDecryptReaction,
@@ -41,7 +42,7 @@ import {
 } from "../state";
 import { isCanonicalMessageMediaPath } from "../supabase/storage";
 import type { MessageRow, ProfileRow } from "../supabase/types";
-import { ensureProfiles, resolveEpochKey } from "./conversations";
+import { ensureProfiles, resolveEpochKey, validateBgObjectPath } from "./conversations";
 
 function classifyAttachmentKind(mimeType: string): AttachmentKind {
   const lower = mimeType.toLowerCase();
@@ -1140,6 +1141,71 @@ export async function handleLoadMediaBlob(
 
   const meta = state.mediaMetaCache.get(params.uri);
   if (!meta) {
+    // Support encrypted chat backgrounds: zahoo-media://bg/<cid>/<bg_id>
+    const bgMatch = /^zahoo-media:\/\/bg\/([^/]+)\/([^/]+)$/.exec(params.uri);
+    if (bgMatch) {
+      const [, cid, bgId] = bgMatch;
+      const token = await state.ensureFreshAccessToken();
+      let conv = state.conversationCache.get(cid);
+      if (!conv) {
+        conv = await state.postgrest.getConversationById(token, cid);
+        state.conversationCache.set(cid, conv);
+      }
+      if (
+        !conv.bg_id ||
+        conv.bg_id !== bgId ||
+        !conv.bg_object_path ||
+        !validateBgObjectPath(cid, bgId, conv.bg_object_path) ||
+        conv.bg_epoch === null ||
+        !conv.bg_updated_by ||
+        !conv.bg_nonce ||
+        !conv.bg_ciphertext ||
+        !conv.bg_signature
+      ) {
+        throw new WorkerError(
+          "VERIFICATION_FAILED",
+          "Chat background metadata missing or non-canonical"
+        );
+      }
+      const ek = await resolveEpochKey(state, cid, conv.bg_epoch);
+      const profiles = await ensureProfiles(state, [conv.bg_updated_by]);
+      const updater = profiles.get(conv.bg_updated_by);
+      if (!ek || !updater) {
+        throw new WorkerError("VERIFICATION_FAILED", "Chat background key or signer unavailable");
+      }
+      const ciphertext = await state.storage.downloadStorageObject(
+        token,
+        "chat-media",
+        conv.bg_object_path
+      );
+      let res: { meta: Record<string, unknown>; media_bytes: Uint8Array };
+      try {
+        res = verifyDecryptChatBackground(
+          cid,
+          bgId,
+          conv.bg_updated_by,
+          conv.bg_epoch,
+          conv.bg_nonce,
+          conv.bg_ciphertext,
+          conv.bg_signature,
+          ciphertext,
+          ek,
+          updater.public_sign_key
+        );
+      } catch {
+        throw new WorkerError(
+          "VERIFICATION_FAILED",
+          "Chat background decryption or signature verification failed"
+        );
+      }
+      const mimeType =
+        typeof res.meta.mime_type === "string" && res.meta.mime_type
+          ? res.meta.mime_type
+          : "image/png";
+      state.cacheMediaBytes(params.uri, res.media_bytes, mimeType);
+      return { bytes: new Uint8Array(res.media_bytes), mimeType };
+    }
+
     // Support avatar URIs directly from the avatars bucket.
     const avatarMatch = /^zahoo-media:\/\/avatar\/(.+)$/.exec(params.uri);
     if (avatarMatch) {

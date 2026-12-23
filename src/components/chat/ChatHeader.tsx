@@ -1,4 +1,5 @@
 import { memo, useEffect, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
 import {
   resolveEffectiveLastActive,
@@ -137,7 +138,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div className="flex items-center gap-3 min-w-0">
         <div className="relative shrink-0">
           {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
-            <img
+            <ResolvedImage
               src={conversation.avatar_url}
               alt=""
               decoding="async"
@@ -163,7 +164,7 @@ export const ChatHeader = memo(function ChatHeader({
               className="ui-focus-ring block rounded-full hover:opacity-90 transition-opacity cursor-pointer"
             >
               {peer.avatar_url && !avatarFailed ? (
-                <img
+                <ResolvedImage
                   src={peer.avatar_url}
                   alt=""
                   decoding="async"
@@ -177,7 +178,7 @@ export const ChatHeader = memo(function ChatHeader({
               )}
             </button>
           ) : !conversation.is_group && peer?.avatar_url && !avatarFailed ? (
-            <img
+            <ResolvedImage
               src={peer.avatar_url}
               alt=""
               decoding="async"

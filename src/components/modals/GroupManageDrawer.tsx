@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { Camera, Crown, LogOut, Search, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { extractErrorMessage, zahooClient } from "../../lib/client";
 import { formatLastActiveLabel } from "../../lib/formatting";
@@ -250,7 +251,7 @@ export function GroupManageDrawer({
           <form onSubmit={handleCreate} className="flex-1 flex flex-col gap-4">
             <div className="flex items-center gap-3">
               {stagedAvatarPreview ? (
-                <img
+                <ResolvedImage
                   src={stagedAvatarPreview}
                   alt="Group avatar preview"
                   className="w-12 h-12 rounded-full object-cover border border-[var(--border-default)] shrink-0"
@@ -416,7 +417,7 @@ export function GroupManageDrawer({
             <div className="flex-1 flex flex-col gap-5 overflow-y-auto">
               <div className="flex items-center gap-3">
                 {conversation.avatar_url ? (
-                  <img
+                  <ResolvedImage
                     src={conversation.avatar_url}
                     alt={conversation.name ?? "Group avatar"}
                     className="w-12 h-12 rounded-full object-cover border border-[var(--border-default)] shrink-0"

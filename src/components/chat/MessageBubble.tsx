@@ -7,6 +7,7 @@ import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/c
 import { resolveQuickReactionEmojis } from "../../lib/reactions";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { clampFloatingTopBelowTitlebar } from "../common/ContextMenu";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
 const EmojiPickerPopover = lazy(() =>
@@ -680,7 +681,7 @@ export const MessageBubble = memo(function MessageBubble({
               (() => {
                 const avatarVisual =
                   message.sender_avatar_url && !senderAvatarFailed ? (
-                    <img
+                    <ResolvedImage
                       src={message.sender_avatar_url}
                       alt=""
                       decoding="async"
@@ -1066,7 +1067,7 @@ export const MessageBubble = memo(function MessageBubble({
               {renderedSeenBy.slice(0, 5).map((s) => {
                 const seenName = resolveUserDisplayName(s.user_id, s.display_name, contactNicknames);
                 return s.avatar_url && !failedSeenAvatars.has(s.avatar_url) ? (
-                  <img
+                  <ResolvedImage
                     key={s.user_id}
                     src={s.avatar_url}
                     alt={seenName}

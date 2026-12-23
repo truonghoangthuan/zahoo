@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Loader2, Minus, Plus, X } from "lucide-react";
 import { zahooClient, extractErrorMessage } from "../../lib/client";
+import { useResolvedMediaUrl } from "../../lib/media-url";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import {
@@ -74,6 +75,10 @@ export function MediaLightbox({
   const [prevActiveMessageId, setPrevActiveMessageId] = useState<string | null>(
     activeItem?.messageId ?? null
   );
+  const resolvedActiveMedia = useResolvedMediaUrl(activeItem?.mediaUrl ?? null, {
+    kind: activeItem?.kind === "video" ? "video" : "image",
+  });
+  const activeMediaSrc = resolvedActiveMedia.src ?? undefined;
   const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -336,7 +341,7 @@ export function MediaLightbox({
           <video
             ref={lightboxVideoRef}
             key={activeItem.messageId}
-            src={activeItem.mediaUrl}
+            src={activeMediaSrc}
             controls={!isLightboxBlurred}
             preload="metadata"
             className={`max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl ${
@@ -384,7 +389,7 @@ export function MediaLightbox({
           <img
             ref={imgRef}
             key={activeItem.messageId}
-            src={activeItem.mediaUrl}
+            src={activeMediaSrc}
             alt={isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
             decoding="async"
             draggable={false}

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserMediaCache,
   isZahooMediaUri,
+  parseConversationIdFromMediaUri,
   MOBILE_LARGE_VIDEO_BYTES,
   MOBILE_MEDIA_MAX_BYTES,
   MOBILE_MEDIA_MAX_ENTRIES,
@@ -13,6 +14,7 @@ describe("isZahooMediaUri", () => {
   it("matches privatetalk-media and zahoo-media URIs", () => {
     expect(isZahooMediaUri("privatetalk-media://localhost/c1/m1")).toBe(true);
     expect(isZahooMediaUri("zahoo-media://chat/c1/m1")).toBe(true);
+    expect(isZahooMediaUri("zahoo-media://bg/c1/b1")).toBe(true);
     expect(isZahooMediaUri("zahoo-media://avatar/u1/avatar.png")).toBe(true);
     expect(isZahooMediaUri("http://privatetalk-media.localhost/c1/m1")).toBe(true);
     expect(isZahooMediaUri("https://privatetalk-media.localhost/c1/m1")).toBe(true);
@@ -20,6 +22,17 @@ describe("isZahooMediaUri", () => {
     expect(isZahooMediaUri("blob:https://example.com/123")).toBe(false);
     expect(isZahooMediaUri(null)).toBe(false);
     expect(isZahooMediaUri(undefined)).toBe(false);
+  });
+});
+
+describe("parseConversationIdFromMediaUri", () => {
+  it("extracts conversationId for chat, bg, and localhost media URIs", () => {
+    expect(parseConversationIdFromMediaUri("zahoo-media://bg/c1/b1")).toBe("c1");
+    expect(parseConversationIdFromMediaUri("zahoo-media://chat/c1/m1")).toBe("c1");
+    expect(parseConversationIdFromMediaUri("privatetalk-media://localhost/c1/m1")).toBe("c1");
+    expect(parseConversationIdFromMediaUri("privatetalk-media://bg/c1/b1")).toBe("c1");
+    expect(parseConversationIdFromMediaUri("zahoo-media://avatar/u1/avatar.png")).toBe("u1");
+    expect(parseConversationIdFromMediaUri("not a url")).toBeUndefined();
   });
 });
 

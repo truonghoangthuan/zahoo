@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   AlertTriangle,
   Download,
@@ -174,7 +175,7 @@ export function VaultSharedItemsSection({
                       </span>
                     </div>
                   ) : (
-                    <img
+                    <ResolvedImage
                       src={item.media_url}
                       alt={isSpoiler ? formatSpoilerMediaLabel(item.kind) : item.file_name}
                       decoding="async"

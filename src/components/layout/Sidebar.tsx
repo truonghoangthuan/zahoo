@@ -1,4 +1,5 @@
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   Ban,
   Bookmark,
@@ -714,7 +715,7 @@ export const Sidebar = memo(function Sidebar({
                       >
                         <div className="relative shrink-0">
                           {showAvatar && c.avatar_url ? (
-                            <img
+                            <ResolvedImage
                               src={c.avatar_url}
                               alt={resolvedName}
                               decoding="async"

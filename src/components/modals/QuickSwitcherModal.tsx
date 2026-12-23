@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { FileText, MessageSquare, NotebookPen, Search, Users, X } from "lucide-react";
 import { zahooClient } from "../../lib/client";
 import type { ConversationDto, SearchHitDto } from "../../lib/types";
@@ -375,7 +376,7 @@ export function QuickSwitcherModal({
                     {conv.is_self ? (
                       <NotebookPen className="w-3.5 h-3.5" />
                     ) : conv.is_group && conv.avatar_url ? (
-                      <img
+                      <ResolvedImage
                         src={conv.avatar_url}
                         alt={title}
                         className="w-7 h-7 rounded-full object-cover"
