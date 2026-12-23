@@ -1112,4 +1112,243 @@ BEGIN
 END;
 $$;
 
+-- 021 & 022: E2EE User-State Sync (CAS + constraints + RLS) and Web Push metadata (HTTPS + RLS)
+DO $$
+DECLARE
+    alice_id        uuid := '11111111-1111-4111-8111-111111111111';
+    bob_id          uuid := '22222222-2222-4222-8222-222222222222';
+    dm_id           uuid := '55555555-5555-4555-8555-555555555555';
+    alice_sub_id    uuid := gen_random_uuid();
+    valid_nonce     bytea := decode(repeat('22', 12), 'hex');
+    short_nonce     bytea := decode(repeat('22', 11), 'hex');
+    valid_ct_v1     bytea := decode(repeat('33', 32), 'hex');
+    valid_ct_v2     bytea := decode(repeat('77', 32), 'hex');
+    valid_sig       bytea := decode(repeat('44', 64), 'hex');
+    short_sig       bytea := decode(repeat('44', 63), 'hex');
+    cas_applied     boolean;
+    cas_version     bigint;
+    cas_ct          bytea;
+    stored_ct       bytea;
+    row_cnt         integer;
+BEGIN
+    -- Anon cannot execute upsert_user_encrypted_state or access new tables directly
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', '{}', true);
+    SET LOCAL ROLE anon;
+
+    BEGIN
+        PERFORM * FROM public.upsert_user_encrypted_state(0, valid_nonce, valid_ct_v1, valid_sig);
+        RAISE EXCEPTION '021 FAILED: anon executed upsert_user_encrypted_state';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    BEGIN
+        PERFORM 1 FROM public.user_encrypted_state LIMIT 1;
+        RAISE EXCEPTION '021 FAILED: anon selected from user_encrypted_state';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    BEGIN
+        PERFORM 1 FROM public.push_subscriptions LIMIT 1;
+        RAISE EXCEPTION '022 FAILED: anon selected from push_subscriptions';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    BEGIN
+        PERFORM 1 FROM public.push_muted_conversations LIMIT 1;
+        RAISE EXCEPTION '022 FAILED: anon selected from push_muted_conversations';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    BEGIN
+        PERFORM 1 FROM public.push_user_settings LIMIT 1;
+        RAISE EXCEPTION '022 FAILED: anon selected from push_user_settings';
+    EXCEPTION WHEN insufficient_privilege THEN
+    END;
+
+    -- 1. user_encrypted_state CHECK constraints (nonce != 12, signature != 64)
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', alice_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    BEGIN
+        INSERT INTO public.user_encrypted_state (user_id, version, nonce, ciphertext, signature)
+        VALUES (alice_id, 1, short_nonce, valid_ct_v1, valid_sig);
+        RAISE EXCEPTION '021 FAILED: user_encrypted_state accepted invalid nonce length';
+    EXCEPTION WHEN SQLSTATE '23514' THEN
+    END;
+
+    BEGIN
+        INSERT INTO public.user_encrypted_state (user_id, version, nonce, ciphertext, signature)
+        VALUES (alice_id, 1, valid_nonce, valid_ct_v1, short_sig);
+        RAISE EXCEPTION '021 FAILED: user_encrypted_state accepted invalid signature length';
+    EXCEPTION WHEN SQLSTATE '23514' THEN
+    END;
+
+    -- 2. upsert_user_encrypted_state input validation & CAS semantics
+    BEGIN
+        PERFORM * FROM public.upsert_user_encrypted_state(0, short_nonce, valid_ct_v1, valid_sig);
+        RAISE EXCEPTION '021 FAILED: upsert_user_encrypted_state accepted invalid nonce length';
+    EXCEPTION WHEN SQLSTATE '22023' THEN
+    END;
+
+    BEGIN
+        PERFORM * FROM public.upsert_user_encrypted_state(0, valid_nonce, valid_ct_v1, short_sig);
+        RAISE EXCEPTION '021 FAILED: upsert_user_encrypted_state accepted invalid signature length';
+    EXCEPTION WHEN SQLSTATE '22023' THEN
+    END;
+
+    -- Non-zero expected_version on absent row returns applied = false, version = 0
+    SELECT r.applied, r.version, r.ciphertext
+    INTO cas_applied, cas_version, cas_ct
+    FROM public.upsert_user_encrypted_state(5, valid_nonce, valid_ct_v1, valid_sig) AS r;
+    IF cas_applied OR cas_version <> 0 OR cas_ct IS NOT NULL THEN
+        RAISE EXCEPTION '021 FAILED: absent row with expected_version=5 returned (%, %)', cas_applied, cas_version;
+    END IF;
+
+    -- First insert: expected_version = 0 -> applied = true, version = 1
+    SELECT r.applied, r.version, r.ciphertext
+    INTO cas_applied, cas_version, cas_ct
+    FROM public.upsert_user_encrypted_state(0, valid_nonce, valid_ct_v1, valid_sig) AS r;
+    IF NOT cas_applied OR cas_version <> 1 OR cas_ct <> valid_ct_v1 THEN
+        RAISE EXCEPTION '021 FAILED: expected CAS insert (true, 1), got (%, %)', cas_applied, cas_version;
+    END IF;
+
+    -- Stale expected_version = 0 -> applied = false, returns current version = 1 without overwriting
+    SELECT r.applied, r.version, r.ciphertext
+    INTO cas_applied, cas_version, cas_ct
+    FROM public.upsert_user_encrypted_state(0, valid_nonce, valid_ct_v2, valid_sig) AS r;
+    IF cas_applied OR cas_version <> 1 OR cas_ct <> valid_ct_v1 THEN
+        RAISE EXCEPTION '021 FAILED: stale CAS expected (false, 1, v1), got (%, %)', cas_applied, cas_version;
+    END IF;
+
+    SELECT s.ciphertext INTO stored_ct
+    FROM public.user_encrypted_state AS s
+    WHERE s.user_id = alice_id;
+    IF stored_ct <> valid_ct_v1 THEN
+        RAISE EXCEPTION '021 FAILED: stale CAS overwrote stored ciphertext';
+    END IF;
+
+    -- Valid update: expected_version = 1 -> applied = true, version = 2
+    SELECT r.applied, r.version, r.ciphertext
+    INTO cas_applied, cas_version, cas_ct
+    FROM public.upsert_user_encrypted_state(1, valid_nonce, valid_ct_v2, valid_sig) AS r;
+    IF NOT cas_applied OR cas_version <> 2 OR cas_ct <> valid_ct_v2 THEN
+        RAISE EXCEPTION '021 FAILED: expected CAS update (true, 2), got (%, %)', cas_applied, cas_version;
+    END IF;
+
+    -- 3. push_subscriptions HTTPS constraint & Alice seed rows across push tables
+    BEGIN
+        INSERT INTO public.push_subscriptions (user_id, endpoint, p256dh, auth_secret)
+        VALUES (alice_id, 'http://push.example.test/insecure', 'p256dh_key', 'auth_sec');
+        RAISE EXCEPTION '022 FAILED: push_subscriptions accepted non-HTTPS endpoint';
+    EXCEPTION WHEN SQLSTATE '23514' THEN
+    END;
+
+    INSERT INTO public.push_subscriptions (id, user_id, endpoint, p256dh, auth_secret, user_agent_label)
+    VALUES (alice_sub_id, alice_id, 'https://push.example.test/alice-sub', 'p256dh_key', 'auth_sec', 'Alice Phone');
+
+    INSERT INTO public.push_muted_conversations (user_id, conversation_id, muted_until)
+    VALUES (alice_id, dm_id, now() + interval '1 day');
+
+    INSERT INTO public.push_user_settings (user_id, dnd_until)
+    VALUES (alice_id, now() + interval '2 hours');
+
+    -- 4. User B (Bob) cannot SELECT, INSERT, UPDATE, or DELETE User A's (Alice's) rows on any of the 4 tables
+    RESET ROLE;
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', bob_id::text, 'role', 'authenticated')::text, true);
+    SET LOCAL ROLE authenticated;
+
+    -- user_encrypted_state
+    SELECT count(*) INTO row_cnt FROM public.user_encrypted_state WHERE user_id = alice_id;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '021 FAILED: Bob read Alice user_encrypted_state row';
+    END IF;
+    BEGIN
+        INSERT INTO public.user_encrypted_state (user_id, version, nonce, ciphertext, signature)
+        VALUES (alice_id, 1, valid_nonce, valid_ct_v1, valid_sig);
+        RAISE EXCEPTION '021 FAILED: Bob inserted Alice user_encrypted_state row';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    UPDATE public.user_encrypted_state SET version = 99 WHERE user_id = alice_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '021 FAILED: Bob updated Alice user_encrypted_state row';
+    END IF;
+    DELETE FROM public.user_encrypted_state WHERE user_id = alice_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '021 FAILED: Bob deleted Alice user_encrypted_state row';
+    END IF;
+
+    -- push_subscriptions
+    SELECT count(*) INTO row_cnt FROM public.push_subscriptions WHERE user_id = alice_id;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob read Alice push_subscriptions row';
+    END IF;
+    BEGIN
+        INSERT INTO public.push_subscriptions (user_id, endpoint, p256dh, auth_secret)
+        VALUES (alice_id, 'https://push.example.test/forged', 'p256dh_key', 'auth_sec');
+        RAISE EXCEPTION '022 FAILED: Bob inserted Alice push_subscriptions row';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    UPDATE public.push_subscriptions SET endpoint = 'https://push.example.test/tampered' WHERE id = alice_sub_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob updated Alice push_subscriptions row';
+    END IF;
+    DELETE FROM public.push_subscriptions WHERE id = alice_sub_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob deleted Alice push_subscriptions row';
+    END IF;
+
+    -- push_muted_conversations
+    SELECT count(*) INTO row_cnt FROM public.push_muted_conversations WHERE user_id = alice_id;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob read Alice push_muted_conversations row';
+    END IF;
+    BEGIN
+        INSERT INTO public.push_muted_conversations (user_id, conversation_id, muted_until)
+        VALUES (alice_id, dm_id, now() + interval '1 hour');
+        RAISE EXCEPTION '022 FAILED: Bob inserted Alice push_muted_conversations row';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    UPDATE public.push_muted_conversations SET muted_until = NULL WHERE user_id = alice_id AND conversation_id = dm_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob updated Alice push_muted_conversations row';
+    END IF;
+    DELETE FROM public.push_muted_conversations WHERE user_id = alice_id AND conversation_id = dm_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob deleted Alice push_muted_conversations row';
+    END IF;
+
+    -- push_user_settings
+    SELECT count(*) INTO row_cnt FROM public.push_user_settings WHERE user_id = alice_id;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob read Alice push_user_settings row';
+    END IF;
+    BEGIN
+        INSERT INTO public.push_user_settings (user_id, dnd_until)
+        VALUES (alice_id, now() + interval '1 hour');
+        RAISE EXCEPTION '022 FAILED: Bob inserted Alice push_user_settings row';
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+    END;
+    UPDATE public.push_user_settings SET dnd_until = NULL WHERE user_id = alice_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob updated Alice push_user_settings row';
+    END IF;
+    DELETE FROM public.push_user_settings WHERE user_id = alice_id;
+    GET DIAGNOSTICS row_cnt = ROW_COUNT;
+    IF row_cnt <> 0 THEN
+        RAISE EXCEPTION '022 FAILED: Bob deleted Alice push_user_settings row';
+    END IF;
+
+    RESET ROLE;
+END;
+$$;
+
 ROLLBACK;

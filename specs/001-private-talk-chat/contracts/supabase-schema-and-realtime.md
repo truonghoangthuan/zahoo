@@ -39,6 +39,10 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 9. **`public.count_unread_after_watermarks(p_watermarks jsonb) RETURNS TABLE (conversation_id uuid, unread_count integer)`** (`SECURITY DEFINER`, `0020`):
    - Revoked from `PUBLIC` and `anon`; granted only to `authenticated`. Accepts a JSON object mapping `conversation_id` UUID string -> `{ "created_at": ISO8601, "message_id": uuid }`.
    - Returns exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.
+10. **`public.upsert_user_encrypted_state(p_expected_version bigint, p_nonce bytea, p_ciphertext bytea, p_signature bytea) RETURNS TABLE (applied boolean, version bigint, nonce bytea, ciphertext bytea, signature bytea, updated_at timestamptz)`** (`SECURITY DEFINER`, `SET search_path = public`, `0021`):
+   - Revoked from `PUBLIC` and `anon`; granted only to `authenticated`. Requires `auth.uid() IS NOT NULL` (`28000`) and validates `p_expected_version >= 0`, `octet_length(p_nonce) = 12`, `octet_length(p_ciphertext) BETWEEN 16 AND 2097152`, and `octet_length(p_signature) = 64` (`22023`).
+   - Acquires a per-user `pg_advisory_xact_lock` and locks the row `FOR UPDATE` so concurrent first inserts and updates serialize cleanly.
+   - Inserts `version = 1` when `p_expected_version = 0` and row is absent (`applied = true`); updates to `version = p_expected_version + 1` when current `version = p_expected_version` (`applied = true`); otherwise returns `applied = false` with the current row (`version = 0` and `NULL` blob fields if absent) for client decrypt-merge-retry.
 
 - **Expected usage**: Indexed lookups for `public.get_unread_counts()` are provided by `supabase/migrations/0005_performance_indexes.sql` (`idx_conversation_members_user_conv`, `idx_messages_conv_active_unread`, `idx_message_reads_user_conv_msg`).
 
@@ -66,6 +70,10 @@ All tables in `public` MUST have `ENABLE ROW LEVEL SECURITY` active. Plaintext m
 | `pinned_messages` | `INSERT` | `pinned_by = auth.uid() AND public.is_conversation_member(conversation_id, auth.uid()) AND NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` and target message belongs to `conversation_id` with `NOT is_removed` (`0020`) |
 | `pinned_messages` | `UPDATE` | `USING`: `is_conversation_member` and `NOT is_direct_conversation_blocked`; `WITH CHECK`: `pinned_by = auth.uid()`, `is_conversation_member`, `NOT is_direct_conversation_blocked`, and target message belongs to `conversation_id` with `NOT is_removed` (`0020`) |
 | `pinned_messages` | `DELETE` | `public.is_conversation_member(conversation_id, auth.uid()) AND NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` (`0020`) |
+| `user_encrypted_state` | `SELECT` / `INSERT` / `UPDATE` / `DELETE` | `auth.uid() = user_id` (`0021`; `REVOKE ALL` from `PUBLIC, anon`) |
+| `push_subscriptions` | `SELECT` / `INSERT` / `UPDATE` / `DELETE` | `auth.uid() = user_id` (`0022`; `REVOKE ALL` from `PUBLIC, anon`) |
+| `push_muted_conversations` | `SELECT` / `INSERT` / `UPDATE` / `DELETE` | `auth.uid() = user_id` (`0022`; `REVOKE ALL` from `PUBLIC, anon`) |
+| `push_user_settings` | `SELECT` / `INSERT` / `UPDATE` / `DELETE` | `auth.uid() = user_id` (`0022`; `REVOKE ALL` from `PUBLIC, anon`) |
 
 ---
 
@@ -166,3 +174,13 @@ Subscribed by the Rust Realtime manager upon login:
     - Adds `pinned_messages_update_member` (`FOR UPDATE`) and `NOT public.is_direct_conversation_blocked(conversation_id, auth.uid())` guards to `pinned_messages` `INSERT`/`UPDATE`/`DELETE` policies so `INSERT ... ON CONFLICT DO UPDATE` re-pins work for active non-blocked members and fail when a direct peer is blocked.
     - Updates `send_contact_request`, `fetch_recovery_backup`, and `complete_account_recovery` to compare `p.username = btrim(COALESCE(..., ''))::citext` directly (preserving case-insensitive `citext` equality and index usage without implicit `citext -> text` fallback).
     - Adds `public.count_unread_after_watermarks(p_watermarks jsonb)` (`SECURITY DEFINER`, `authenticated` only) rejecting payloads with more than `500` entries (`INVALID_WATERMARKS`, `22023`) and returning exact unread counts strictly after `(created_at, id)` for member conversations only, excluding removed, expired, and self-sent messages.
+15. **Migration `0021_e2ee_user_state_sync.sql`**:
+    - Adds `public.user_encrypted_state (user_id uuid PK REFERENCES auth.users(id) ON DELETE CASCADE, version bigint NOT NULL DEFAULT 1 CHECK (version >= 1), nonce bytea NOT NULL CHECK (octet_length(nonce) = 12), ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 16 AND 2097152), signature bytea NOT NULL CHECK (octet_length(signature) = 64), updated_at timestamptz NOT NULL DEFAULT now())`. Contains ciphertext envelope bytes only (zero plaintext).
+    - Enables RLS with strict `auth.uid() = user_id` policies (`user_encrypted_state_{select,insert,update,delete}_own`, `TO authenticated`; `REVOKE ALL` from `PUBLIC, anon`).
+    - Adds `public.user_encrypted_state` to the `supabase_realtime` publication so synced devices receive live `postgres_changes` notifications.
+    - Adds `SECURITY DEFINER` CAS RPC `public.upsert_user_encrypted_state(p_expected_version, p_nonce, p_ciphertext, p_signature)` (see Section 1.1).
+16. **Migration `0022_web_push_subscriptions.sql`**:
+    - Adds `public.push_subscriptions (id uuid PK, user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE, endpoint text NOT NULL CHECK (endpoint ~ '^https://'), p256dh text NOT NULL, auth_secret text NOT NULL, user_agent_label text, created_at timestamptz, updated_at timestamptz, UNIQUE (user_id, endpoint))`.
+    - Adds `public.push_muted_conversations (user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE, conversation_id uuid REFERENCES public.conversations(id) ON DELETE CASCADE, muted_until timestamptz, updated_at timestamptz, PRIMARY KEY (user_id, conversation_id))` (opaque UUIDs and timestamps only; zero plaintext).
+    - Adds `public.push_user_settings (user_id uuid PK REFERENCES auth.users(id) ON DELETE CASCADE, dnd_until timestamptz, updated_at timestamptz)` (timestamp only; zero plaintext).
+    - Enables RLS on all three tables with strict `auth.uid() = user_id` policies (`{table}_{select,insert,update,delete}_own`, `TO authenticated`; `REVOKE ALL` from `PUBLIC, anon`).
