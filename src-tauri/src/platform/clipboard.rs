@@ -2,31 +2,7 @@ use zeroize::Zeroizing;
 
 use crate::commands::AppError;
 
-pub fn sanitize_download_filename(raw: &str) -> String {
-    let base = raw
-        .trim()
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("attachment");
-    let cleaned: String = base
-        .chars()
-        .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-                || c.is_control()
-            {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches(['.', ' ']);
-    if trimmed.is_empty() {
-        "attachment".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
+pub use zahoo_crypto::phone_drop::sanitize_download_filename;
 
 pub const MAX_CLIPBOARD_IMAGE_EDGE: u32 = 16_384;
 pub const MAX_CLIPBOARD_IMAGE_PIXELS: u64 = 64_000_000;

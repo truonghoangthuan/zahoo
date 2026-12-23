@@ -46,6 +46,7 @@ hex = "0.4"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zahoo-crypto = { path = "../crates/zahoo-crypto" }
 lru = "0.12"
 
 [target.'cfg(windows)'.dependencies]

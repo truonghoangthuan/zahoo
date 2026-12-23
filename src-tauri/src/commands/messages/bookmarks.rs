@@ -88,6 +88,7 @@ pub async fn bookmark_toggle_core(
             .mutate_session_for_user(sess.user_id, move |cur| {
                 cur.saved_bookmarks
                     .retain(|b| !(b.conversation_id == cid && b.message_id == mid));
+                crate::commands::user_state_sync::record_bookmark_delete(cur, cid, mid);
             })
             .await?;
         let ids = updated
@@ -195,6 +196,7 @@ pub async fn bookmark_toggle_core(
             if !cur.saved_bookmarks.iter().any(|b| b.message_id == mid)
                 && cur.saved_bookmarks.len() < MAX_SAVED_BOOKMARKS
             {
+                crate::commands::user_state_sync::record_bookmark_upsert(cur, &entry);
                 cur.saved_bookmarks.push(entry);
             }
         })
@@ -479,12 +481,22 @@ pub async fn bookmark_list_core(state: &AppState) -> Result<Vec<SavedBookmarkDto
 }
 
 #[tauri::command]
-pub async fn bookmark_toggle(
+pub async fn bookmark_toggle<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     conversation_id: String,
     message_id: String,
 ) -> Result<BookmarkToggleResultDto, AppError> {
-    bookmark_toggle_core(&state, &conversation_id, &message_id).await
+    let res = bookmark_toggle_core(&state, &conversation_id, &message_id).await?;
+    if let Some(uid) = state.unlocked_user_id() {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let st = app_clone.state::<AppState>();
+            crate::commands::user_state_sync::sync_user_state_best_effort(&st, uid).await;
+        });
+    }
+    Ok(res)
 }
 
 #[tauri::command]

@@ -35,3 +35,7 @@ Thumbs.db
 .codegraph/
 .worktrees/
 .superpowers/
+
+# Generated WASM bundles
+crates/zahoo-crypto-wasm/pkg/
+crates/zahoo-crypto-wasm/pkg-node/

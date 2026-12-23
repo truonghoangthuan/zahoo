@@ -253,6 +253,10 @@ async fn remote_remove_expire_and_tamper_evict_message_from_search_index() {
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     });
     exp_state.profile_cache.insert(ProfileRow {
         id: exp_uid,
@@ -1941,6 +1945,10 @@ async fn page_hydration_evicts_caches_and_search_for_removed_expired_and_failed_
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     });
     exp_state.conversation_summary_cache.insert_meta(
         exp_cid,

@@ -1,0 +1,108 @@
+{
+  "envelopes": {
+    "chat_background": {
+      "media_ciphertext_b64": "SttxeLJdbpdFwdpG+1bnBLHSppSI9wn9yAGHCSadTsKQny2/1i2Zyw==",
+      "meta_ciphertext_b64": "wUupymJBdfc5ETRI470UoRy89gZ4IHie2bG1tE55MwGZkleJg2G3GYEUcwsVpjbIXVe1TdiCXmJ6s1a9dNpI7VzVEVLLGtf99BGn5f95688qed3brIFfDsaC4rjo2fVknvoLy8jWCF7371II8yitomZcLneErzp/HoW6yVRlsrzQp9Qu5y1xd1IXpH46Ww7jVnaO2RIgnos=",
+      "meta_nonce_b64": "q2PqkGAx0qnlc2Rm",
+      "meta_signature_b64": "ddQ4Y5Wf8PZOcfbCrrkryFHgehvlzTlHxQ424LpqJy+59spzzpNaZvEUKNrQ9tsfll3Q2t3nRKDnHcxumyg8Bg==",
+      "mime_type": "image/png",
+      "plaintext_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+    },
+    "epoch_key_bundle": {
+      "ephemeral_pub_key": "SA3CPLA4Ts1WZz2ew+KeFPE04m3QoTvWNBqr4X18+iw=",
+      "nonce": "0GioqNgz8Fsds/ko",
+      "signature": "ODRzI4MuN3SiLngFEipuXO41r5DlIHN5N6r0O1WSNPe3qTAHdx8YxbHGVg0Btyt7ZmhT8bi1O1ZDFCiN7tSVDg==",
+      "wrapped_key": "H/GM8Ea7MezTXM6WnDLp8b8tvBf1hOpHxHIithAanZBFrMli5iSEXYoNp3TLSvqz"
+    },
+    "group_topic": {
+      "ciphertext_b64": "mZtc+AMxLXbvrV0X0ZfklD+psh+KJku2x1hZnijizfuVQwwwfMZilYhfqGIEkJjC9Q==",
+      "nonce_b64": "NGPBdkg1YZEFAHqN",
+      "signature_b64": "NVNQHkaCbUr0qs1a4JlB2P6Ci3xDxlFf0szfi9Af9PBTXvuqxIAyvg1vQBxABWP2gJMfU1JURFemck479D7uAA==",
+      "topic": "Weekend Hike Planning"
+    },
+    "media_attachment": {
+      "ciphertext_b64": "PW+GrXqxVARDVrHE8qncRa4PFjNORXTHeHfL6m+vbH9JjeiliTj4HVh5CiEI8w==",
+      "media_nonce_b64": "SRrThI2jryz3qr8U",
+      "media_sha256_b64": "mNBDy2BjkMrh3DAMh6LEOnvaeoNhdHxaLXaei+4Njj0=",
+      "media_sha256_hex": "98d043cb606390cae1dc300c87a2c43a7bda7a8361747c5a2d769e8bee0d8e3d",
+      "plaintext_b64": "AAAAGGZ0eXBxdCAgAAACAHF0ICBnb2xkZW4tbW92"
+    },
+    "message": {
+      "ciphertext_b64": "ICd2Z7SQ2ll1zFwXARIe+eniRRM6YDuoVOt6t3WTklZxs8+svPncfGYfP5CcrZOgzNg3yfqCrd8pgvQFP+nFiZANJzqt3RrGDMCBNGeQzxzKkx5WZgye7uE/GTsnpEq8JbT4Hmhf9/GiMH3sYFvRMD3duIno1Y0RKoZ1Sqy0oeiESnm9vutaeZ7FJ3iOiIlsaX6fx0cpnCDFy0woK77Fg0QqQ4hGc+KSLIEFas/4G+arIEPO+BlKVkWcRK+r02rDsY5i9/8RPERbzEmePzB9gPds",
+      "envelope_json": "{\"text\":\"Golden vector secret message 🚀\",\"attachment\":null,\"reply_to_message_id\":\"33333333-3333-4333-8333-333333333300\",\"reply_quote_text\":\"Earlier quote\",\"expires_at\":\"2027-01-15T08:00:00Z\"}",
+      "nonce_b64": "FTYaCBNEIofc0/ZD",
+      "signature_b64": "1GDMJMCCthJYvvM3gXTP+9W/ak6EUYN7gDn+A0gjkEd4++evj9sLdsw3DyyBcADXow07gNzMU/LmtSi0PC/mCQ=="
+    },
+    "poll_vote": {
+      "allow_multiple": true,
+      "ciphertext_b64": "P79jELzwrcx/pAZvwHyN1YHcZZFja/GnAzSdnHJYYZ/r0JsBV4yoxw==",
+      "envelope_json": "{\"option_indices\":[0,2]}",
+      "nonce_b64": "Bgb27T1HmjljC87P",
+      "option_count": 3,
+      "signature_b64": "+1UdOsdv6Ux85+c3gzo47Fq4ua+CpVdovtc1Do0OtQnGwuvDcl8+icpbQ1zVMfq+m8vR6oqZLXE4z1TU6VEcBg=="
+    },
+    "quicktime_message": {
+      "ciphertext_b64": "+WxWDtJWk9Cbg/JPaZYAGWuagNoGgGKXRvTyn35Ed863+96JZe5c5JTJlqIQKaTJCCeeLvVTo9YbJnXUKUwKwtnr5ubWEfOurTN2AnkT6jSSjhz9hTjGfRo2YXs+XS3gtdnkH27/JAoi233HcBwokcNtMLa/PuLk6F19JzGCu1gUnjwEXoAf+IrCrycPs13zRIoxv3KbauKhnqFdDAF81AOsHz65AfS7+IC+U2ri3fJD4W2S0eZaxwg3ComW5JRsMFF42I5e+MvdLuy8Frtdfyw/3tFlc8H2WEUxeHsaeOrcrD+msSEUCzA+6QkyJhKmaF31x/INf5owGbod6aucagZ5Kx47CA==",
+      "envelope_json": "{\"text\":\"iPhone clip\",\"attachment\":{\"mime_type\":\"video/quicktime\",\"file_name\":\"clip.mov\",\"size_bytes\":30,\"media_nonce\":\"SRrThI2jryz3qr8U\",\"media_sha256\":\"mNBDy2BjkMrh3DAMh6LEOnvaeoNhdHxaLXaei+4Njj0=\",\"is_spoiler\":true,\"width\":1080,\"height\":1920}}",
+      "nonce_b64": "Y/iq1W6lrYb3z+W8",
+      "signature_b64": "1SuVV8xaW3rSEZy0jbfE1KK42jcfqwywxi5tcXRhQDO7DuXZVX4bGyMYQDay5uibrnwEt3DKErI+7jZI+CtGAA=="
+    },
+    "reaction": {
+      "ciphertext_b64": "3CgmSyJUB/DcV4Ls6WyXGj/xYCudB7i9qtL+OWuAjS6xVsqGR4V/ZdQk",
+      "envelope_json": "{\"emojis\":[\"👍\",\"🚀\"]}",
+      "nonce_b64": "umeazh0F+ZqIr97R",
+      "signature_b64": "9wLfmD+tbveFelsIZYRIigZnK3aLtp5Atq0wy4oMgll+qWD+pVqKkibW3QcCEKFtMHbnuKQhuUkdCIPQPJ5kAQ=="
+    },
+    "user_state": {
+      "ciphertext_b64": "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",
+      "nonce_b64": "inUv9f0FmH79zQsh",
+      "signature_b64": "3vds0RAwpajY/BFThs/fU4KiCF1i+5ZCuzcYsXJ/mQqlUo/twMpiuYqXJK8Ei+8sSNehE4i7sVAT7PX1Z4Q4Dg==",
+      "state_json": "{\"bookmarks\":{\"11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-333333333333\":{\"value\":{\"conversation_id\":\"11111111-1111-4111-8111-111111111111\",\"message_id\":\"33333333-3333-4333-8333-333333333333\",\"sender_id\":\"55555555-5555-4555-8555-555555555555\",\"sender_display_name\":\"Alice\",\"text_preview\":\"golden bookmark\",\"attachment_file_name\":\"clip.mov\",\"attachment_is_spoiler\":true,\"expires_at\":\"2027-01-15T08:00:00Z\",\"message_created_at\":\"2023-11-14T22:13:20Z\",\"saved_at\":\"2023-11-14T22:15:00Z\"},\"updated_at\":\"2023-11-14T22:15:00Z\"}},\"contact_nicknames\":{\"66666666-6666-4666-8666-666666666666\":{\"value\":\"Bob\",\"updated_at\":\"2023-11-14T22:15:01Z\"}},\"archived_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:02Z\"}},\"pinned_conversations\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:03Z\"}},\"manually_unread_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":false,\"updated_at\":\"2023-11-14T22:15:04Z\"}},\"conversation_alert_modes\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"mentions_only\",\"updated_at\":\"2023-11-14T22:15:05Z\"}},\"timed_mutes\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":{\"muted_until\":\"2030-03-17T17:46:40Z\",\"previous_mode\":\"all\"},\"updated_at\":\"2023-11-14T22:15:06Z\"}},\"quick_send_emojis\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"🔥\",\"updated_at\":\"2023-11-14T22:15:07Z\"}},\"quick_reaction_emojis\":{\"value\":[\"👍\",\"❤️\"],\"updated_at\":\"2023-11-14T22:15:08Z\"},\"local_read_watermarks\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":{\"created_at\":\"2023-11-14T22:15:09Z\",\"message_id\":\"33333333-3333-4333-8333-333333333333\"},\"updated_at\":\"2023-11-14T22:15:09Z\"}},\"privacy_prefs\":{\"value\":{\"send_read_receipts\":false,\"show_typing_indicators\":true,\"generate_link_previews\":false,\"share_last_active\":true},\"updated_at\":\"2023-11-14T22:15:10Z\"}}"
+    },
+    "user_state_merge": {
+      "local_json": "{\"bookmarks\":{\"11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-333333333333\":{\"value\":{\"conversation_id\":\"11111111-1111-4111-8111-111111111111\",\"message_id\":\"33333333-3333-4333-8333-333333333333\",\"sender_id\":\"55555555-5555-4555-8555-555555555555\",\"sender_display_name\":\"Alice\",\"text_preview\":\"golden bookmark\",\"attachment_file_name\":\"clip.mov\",\"attachment_is_spoiler\":true,\"expires_at\":\"2027-01-15T08:00:00Z\",\"message_created_at\":\"2023-11-14T22:13:20Z\",\"saved_at\":\"2023-11-14T22:15:00Z\"},\"updated_at\":\"2023-11-14T22:15:00Z\"}},\"contact_nicknames\":{\"66666666-6666-4666-8666-666666666666\":{\"value\":\"Bob\",\"updated_at\":\"2023-11-14T22:15:01Z\"}},\"archived_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:02Z\"}},\"pinned_conversations\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:03Z\"}},\"manually_unread_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":false,\"updated_at\":\"2023-11-14T22:15:04Z\"}},\"conversation_alert_modes\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"mentions_only\",\"updated_at\":\"2023-11-14T22:15:05Z\"}},\"timed_mutes\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":{\"muted_until\":\"2030-03-17T17:46:40Z\",\"previous_mode\":\"all\"},\"updated_at\":\"2023-11-14T22:15:06Z\"}},\"quick_send_emojis\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"🔥\",\"updated_at\":\"2023-11-14T22:15:07Z\"}},\"quick_reaction_emojis\":{\"value\":[\"👍\",\"❤️\"],\"updated_at\":\"2023-11-14T22:15:08Z\"},\"local_read_watermarks\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":{\"created_at\":\"2023-11-14T22:15:09Z\",\"message_id\":\"33333333-3333-4333-8333-333333333333\"},\"updated_at\":\"2023-11-14T22:15:09Z\"}},\"privacy_prefs\":{\"value\":{\"send_read_receipts\":false,\"show_typing_indicators\":true,\"generate_link_previews\":false,\"share_last_active\":true},\"updated_at\":\"2023-11-14T22:15:10Z\"}}",
+      "merged_json": "{\"bookmarks\":{\"11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-333333333333\":{\"value\":null,\"updated_at\":\"2023-11-14T22:15:00Z\"}},\"contact_nicknames\":{\"66666666-6666-4666-8666-666666666666\":{\"value\":\"Bobby\",\"updated_at\":\"2023-11-14T22:16:40Z\"}},\"archived_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:02Z\"}},\"pinned_conversations\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:03Z\"},\"22222222-2222-4222-8222-222222222222\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:50Z\"}},\"manually_unread_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":false,\"updated_at\":\"2023-11-14T22:15:04Z\"}},\"conversation_alert_modes\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"mentions_only\",\"updated_at\":\"2023-11-14T22:15:05Z\"}},\"timed_mutes\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":{\"muted_until\":\"2030-03-17T17:46:40Z\",\"previous_mode\":\"all\"},\"updated_at\":\"2023-11-14T22:15:06Z\"}},\"quick_send_emojis\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":\"🔥\",\"updated_at\":\"2023-11-14T22:15:07Z\"}},\"quick_reaction_emojis\":{\"value\":[\"👍\",\"❤️\"],\"updated_at\":\"2023-11-14T22:15:08Z\"},\"local_read_watermarks\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":{\"created_at\":\"2023-11-14T22:15:09Z\",\"message_id\":\"33333333-3333-4333-8333-333333333333\"},\"updated_at\":\"2023-11-14T22:15:09Z\"}},\"privacy_prefs\":{\"value\":{\"send_read_receipts\":false,\"show_typing_indicators\":true,\"generate_link_previews\":false,\"share_last_active\":true},\"updated_at\":\"2023-11-14T22:15:10Z\"}}",
+      "remote_json": "{\"bookmarks\":{\"11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-333333333333\":{\"value\":null,\"updated_at\":\"2023-11-14T22:15:00Z\"}},\"contact_nicknames\":{\"66666666-6666-4666-8666-666666666666\":{\"value\":\"Bobby\",\"updated_at\":\"2023-11-14T22:16:40Z\"}},\"archived_conversations\":{},\"pinned_conversations\":{\"22222222-2222-4222-8222-222222222222\":{\"value\":true,\"updated_at\":\"2023-11-14T22:15:50Z\"}},\"manually_unread_conversations\":{},\"conversation_alert_modes\":{},\"timed_mutes\":{},\"quick_send_emojis\":{},\"quick_reaction_emojis\":{\"value\":null,\"updated_at\":\"1970-01-01T00:00:00Z\"},\"local_read_watermarks\":{},\"privacy_prefs\":{\"value\":null,\"updated_at\":\"1970-01-01T00:00:00Z\"}}"
+    },
+    "wrapped_private_key_bundle_b64": "tHUbQj4A7CyJFzg1OPXX3w8MYSw6EhsQKtY7JAV++xoN4p2Lx5pzAtRFRsuQq46f4981uL6delUGk3LJ1bszJiGHzQM2GJsa96u+AngslMBbgnNrl+Yn33PM1i0=",
+    "wrapped_recovery_key_bundle_b64": "a3V5a/Ijik9o/LW3+uOGhbx5235uTgxTEGWhv0rgiSeS+Zg2kW8IjXGFm2WlJP18SMspkUASdh26N08UCv2WxhS/nfh39YXnbfFTcrk7nKtYz3rCy9/KJrlH3Zg="
+  },
+  "expected": {
+    "auth_password_hex": "5180952bcfb093e011018c1d6a3221d650718abb5ef61363003a66b9f54d01f6",
+    "channel_fingerprint": "6ADB • 29CB • FE4C • 2B16",
+    "identity_fingerprint": "D913 • EF38 • EFCC • 6DE6",
+    "recovery_auth_token_hex": "b2614310ce492c8a5296436ce3fe6c878c854085cb1b792755114715e9d42323",
+    "recovery_wrapping_key_hex": "e1fadc36cec94ebedba99cc04ecac0cb76fab1e951b4076eac5aae83135f43f2",
+    "user_state_sync_key_hex": "b7aacc0a594c43e55bfdb17c2c900443ad43d68cd4b1fe70e8ffd2bbdfb2b4c3",
+    "wrapping_key_hex": "042740a9130adbd3c61e628c672d461272d67a6282544f465634f142c4879686"
+  },
+  "inputs": {
+    "attachment_message_id": "44444444-4444-4444-8444-444444444444",
+    "bg_id": "77777777-7777-4777-8777-777777777777",
+    "conversation_id": "11111111-1111-4111-8111-111111111111",
+    "epoch": 3,
+    "epoch_key_b64": "cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8=",
+    "kdf_salt_hex": "000102030405060708090a0b0c0d0e0f",
+    "message_id": "33333333-3333-4333-8333-333333333333",
+    "other_conversation_id": "22222222-2222-4222-8222-222222222222",
+    "password": "correct-horse-battery-staple-99!",
+    "recipient_id": "66666666-6666-4666-8666-666666666666",
+    "recipient_keys": {
+      "ed25519_private": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=",
+      "ed25519_public": "NLTZBDFWy23PC+sKKUm3VZyUDSvLbb6MU6mzAnjjp0Y=",
+      "x25519_private": "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=",
+      "x25519_public": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+    },
+    "recovery_bytes_hex": "101112131415161718191a1b1c1d1e1f20212223",
+    "recovery_salt_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "sender_keys": {
+      "ed25519_private": "JCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ=",
+      "ed25519_public": "WJNmBKvaESvJSTNWnIL40MwN35Kj+DKfL0SPf0hKWUw=",
+      "x25519_private": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+      "x25519_public": "EyxEK+AQ+9V+cmAzKKp25x/MwVA6riGTJ9FNnJmT9HI="
+    },
+    "user_id": "55555555-5555-4555-8555-555555555555",
+    "user_state_version": 42,
+    "username": "Alice_Golden"
+  }
+}

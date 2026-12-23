@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { readFileSync } from "node:fs";
@@ -39,11 +39,10 @@ export default defineConfig({
     // Playwright e2e specs under e2e/tests/*.spec.ts; keep the two runners
     // separate (`npm test` = vitest unit tests, `npm run test:e2e` = Playwright).
     exclude: [
-      "**/node_modules/**",
-      "**/dist/**",
-      "**/.{idea,git,cache,output,temp}/**",
+      ...configDefaults.exclude,
       ".worktrees/**",
       "**/e2e/**",
+      "crates/zahoo-crypto-wasm/tests/**",
     ],
   },
 });

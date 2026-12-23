@@ -51,7 +51,7 @@ pub(super) use crate::commands::conversations::to_fixed_32;
 
 pub(crate) fn spoiler_media_label(mime_type: &str) -> &'static str {
     match mime_type {
-        "video/mp4" | "video/webm" => "[Spoiler video]",
+        "video/mp4" | "video/webm" | "video/quicktime" => "[Spoiler video]",
         _ => "[Spoiler photo]",
     }
 }

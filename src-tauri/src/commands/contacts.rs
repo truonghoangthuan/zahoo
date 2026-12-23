@@ -370,8 +370,8 @@ pub async fn contact_nickname_set_core(
                     "Failed to load local contact nicknames.",
                 )
             })?;
-        if let Some(val) = cleaned {
-            next_map.insert(target_id, val);
+        if let Some(ref val) = cleaned {
+            next_map.insert(target_id, val.clone());
         } else {
             next_map.remove(&target_id);
         }
@@ -387,13 +387,22 @@ pub async fn contact_nickname_set_core(
             )
         })?;
 
-        {
+        let snapshot_to_save = {
             let mut guard = session_arc.lock().expect("session mutex");
             if let Some(cur) = guard.as_mut() {
                 if cur.user_id == user_id && !cur.is_locked {
                     cur.contact_nicknames = next_map.clone();
+                    super::user_state_sync::record_nickname_change(cur, target_id, cleaned);
+                    Some(cur.clone())
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        };
+        if let Some(ref s) = snapshot_to_save {
+            let _ = crate::platform::dpapi::save_session_to_path(&session_path, s);
         }
 
         let dto: std::collections::HashMap<String, String> = next_map
@@ -421,5 +430,13 @@ pub async fn contact_nickname_set<R: Runtime>(
         "preferences:contact_nicknames_updated",
         serde_json::json!({ "contact_nicknames": &contact_nicknames }),
     );
+    if let Some(uid) = state.unlocked_user_id() {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tauri::Manager;
+            let st = app_clone.state::<AppState>();
+            super::user_state_sync::sync_user_state_best_effort(&st, uid).await;
+        });
+    }
     Ok(contact_nicknames)
 }

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { tauriClient } from "../lib/tauri-client";
-import { reconcileConversationAlertModes, reconcileMutedConversationIds, type MessageNotificationToast } from "../lib/ui-polish";
+import {
+  reconcileConversationAlertModes,
+  reconcileMutedConversationIds,
+  saveManuallyUnreadConversationIds,
+  savePinnedConversationIds,
+  type MessageNotificationToast,
+} from "../lib/ui-polish";
 import type {
   AvailabilityStatus,
   ContactDto,
@@ -58,6 +64,8 @@ interface UseSessionLifecycleOptions {
   setSavedBookmarks: Setter<SavedBookmarkDto[]>;
   setBookmarkedMessageIds: Setter<Set<string>>;
   setArchivedConversationIds: Setter<string[]>;
+  setPinnedConversationIds?: Setter<string[]>;
+  setManuallyUnreadConversationIds?: Setter<string[]>;
   setTimedMutes: Setter<Record<string, TimedMuteDto>>;
   setContactNicknames: Setter<Record<string, string>>;
   setQuickSendEmojis: Setter<Record<string, string>>;
@@ -76,7 +84,7 @@ export function useSessionLifecycle({
   pendingOpenConversationIdRef,
   handleSelectConversationRef,
   clearDrafts,
-  setUser, setSelectedConversationId, setContacts, setContactRequests, setConversations, setConversationAlertModes, setMutedConversationIds, setLightboxMessageId, setForwardingMessageIds, setMessageToasts, setOnlineUserIds, setPresenceByUser, setMyAvailability, setMyStatusNote, setMyStatusExpiresAt, setSavedBookmarks, setBookmarkedMessageIds, setArchivedConversationIds, setTimedMutes, setContactNicknames, setQuickSendEmojis, setQuickReactionEmojis, setNicknameTarget, setTypingByConv, setSearchOpen, setSearchQuery, setActiveModal, setDesktopPreferences, setSpoilerResetVersion,
+  setUser, setSelectedConversationId, setContacts, setContactRequests, setConversations, setConversationAlertModes, setMutedConversationIds, setLightboxMessageId, setForwardingMessageIds, setMessageToasts, setOnlineUserIds, setPresenceByUser, setMyAvailability, setMyStatusNote, setMyStatusExpiresAt, setSavedBookmarks, setBookmarkedMessageIds, setArchivedConversationIds, setPinnedConversationIds, setManuallyUnreadConversationIds, setTimedMutes, setContactNicknames, setQuickSendEmojis, setQuickReactionEmojis, setNicknameTarget, setTypingByConv, setSearchOpen, setSearchQuery, setActiveModal, setDesktopPreferences, setSpoilerResetVersion,
 }: UseSessionLifecycleOptions) {
   const [lockedSession, setLockedSession] = useState<{
     username: string;
@@ -109,6 +117,8 @@ export function useSessionLifecycle({
     setSavedBookmarks([]);
     setBookmarkedMessageIds(new Set());
     setArchivedConversationIds([]);
+    setPinnedConversationIds?.([]);
+    setManuallyUnreadConversationIds?.([]);
     setTimedMutes({});
     setContactNicknames({});
     setQuickSendEmojis({});
@@ -178,6 +188,14 @@ export function useSessionLifecycle({
         setMyStatusExpiresAt(dto.my_status_expires_at ?? null);
         setBookmarkedMessageIds(new Set(dto.bookmarked_message_ids ?? []));
         setArchivedConversationIds(dto.archived_conversation_ids ?? []);
+        if (dto.pinned_conversation_ids) {
+          savePinnedConversationIds(dto.profile.id, dto.pinned_conversation_ids);
+          setPinnedConversationIds?.(dto.pinned_conversation_ids);
+        }
+        if (dto.manually_unread_conversation_ids) {
+          saveManuallyUnreadConversationIds(dto.profile.id, dto.manually_unread_conversation_ids);
+          setManuallyUnreadConversationIds?.(dto.manually_unread_conversation_ids);
+        }
         setTimedMutes(dto.timed_mutes ?? {});
         setContactNicknames(dto.contact_nicknames ?? {});
         setQuickSendEmojis(dto.quick_send_emojis ?? {});
@@ -224,6 +242,17 @@ export function useSessionLifecycle({
           setMyStatusExpiresAt(restored.my_status_expires_at ?? null);
           setBookmarkedMessageIds(new Set(restored.bookmarked_message_ids ?? []));
           setArchivedConversationIds(restored.archived_conversation_ids ?? []);
+          if (restored.pinned_conversation_ids) {
+            savePinnedConversationIds(restored.profile.id, restored.pinned_conversation_ids);
+            setPinnedConversationIds?.(restored.pinned_conversation_ids);
+          }
+          if (restored.manually_unread_conversation_ids) {
+            saveManuallyUnreadConversationIds(
+              restored.profile.id,
+              restored.manually_unread_conversation_ids
+            );
+            setManuallyUnreadConversationIds?.(restored.manually_unread_conversation_ids);
+          }
           setTimedMutes(restored.timed_mutes ?? {});
           setContactNicknames(restored.contact_nicknames ?? {});
           setQuickSendEmojis(restored.quick_send_emojis ?? {});

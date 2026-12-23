@@ -1,17 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { MediaLightbox, MediaViewer } from "./MediaViewer";
 import { createBackdropClickGuard } from "./MediaLightbox";
+import { tauriClient } from "../../lib/tauri-client";
 import {
   buildConversationMediaGallery,
   reconcileLightboxAfterRemoval,
   resolveLightboxStepIndex,
 } from "../../lib/timeline";
 
-const { initialState } = vi.hoisted(() => ({ initialState: vi.fn((value: unknown) => value) }));
+const { initialState, hookOverride } = vi.hoisted(() => ({
+  initialState: vi.fn((value: unknown) => value),
+  hookOverride: {
+    current: null as null | {
+      useState: <T>(initial: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void];
+      useRef: <T>(initial: T) => { current: T };
+      useEffect: (fn: () => void | (() => void), deps?: unknown[]) => void;
+    },
+  },
+}));
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof import("react")>();
-  return { ...react, useState: (value: unknown) => react.useState(initialState(value)) };
+  return {
+    ...react,
+    useState: (value: unknown) =>
+      hookOverride.current ? hookOverride.current.useState(value) : react.useState(initialState(value)),
+    useRef: (value: unknown) =>
+      hookOverride.current ? hookOverride.current.useRef(value) : react.useRef(value),
+    useEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
+      hookOverride.current ? hookOverride.current.useEffect(fn, deps) : react.useEffect(fn, deps),
+  };
 });
 
 function renderImageAttachment() {
@@ -461,5 +480,113 @@ describe("MediaLightbox & gallery helpers", () => {
     expect(fallbackMarkup).toContain("z-10 absolute top-4 right-16");
     expect(fallbackMarkup).toContain("z-10 absolute top-4 right-4");
     expect(fallbackMarkup).toContain("z-10 absolute bottom-4 left-1/2");
+  });
+});
+
+describe("video/quicktime codec error fallback", () => {
+  it("renders download fallback button wired to messageSaveAttachment when video fires onError", async () => {
+    const saveSpy = vi.spyOn(tauriClient, "messageSaveAttachment").mockResolvedValue(true);
+    const states: unknown[] = [];
+    const refs: { current: unknown }[] = [];
+    let stateIdx = 0;
+    let refIdx = 0;
+
+    hookOverride.current = {
+      useState<T>(initial: T | (() => T)) {
+        const idx = stateIdx++;
+        if (!(idx in states)) {
+          states[idx] = typeof initial === "function" ? (initial as () => T)() : initial;
+        }
+        const setter = (next: T | ((prev: T) => T)) => {
+          states[idx] = typeof next === "function" ? (next as (prev: T) => T)(states[idx] as T) : next;
+        };
+        return [states[idx] as T, setter];
+      },
+      useRef<T>(initial: T) {
+        const idx = refIdx++;
+        if (!(idx in refs)) {
+          refs[idx] = { current: initial };
+        }
+        return refs[idx] as { current: T };
+      },
+      useEffect: () => {},
+    };
+
+    const renderTree = () => {
+      stateIdx = 0;
+      refIdx = 0;
+      return MediaViewer({
+        conversationId: "conv-mov",
+        messageId: "msg-mov",
+        attachment: {
+          mime_type: "video/quicktime",
+          file_name: "clip.mov",
+          size_bytes: 4096,
+          kind: "video",
+          is_executable: false,
+          width: 1080,
+          height: 1920,
+          media_url: "privatetalk-media://localhost/conv-mov/msg-mov",
+        },
+      });
+    };
+
+    const collectText = (node: ReactNode): string => {
+      if (node == null || typeof node === "boolean") return "";
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join("");
+      if (typeof node === "object" && "props" in node) {
+        return collectText((node.props as { children?: ReactNode }).children);
+      }
+      return "";
+    };
+
+    const findElement = (
+      node: ReactNode,
+      pred: (el: { type: unknown; props: Record<string, unknown> }) => boolean,
+    ): { type: unknown; props: Record<string, unknown> } | undefined => {
+      if (node == null || typeof node !== "object") return undefined;
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          const hit = findElement(child, pred);
+          if (hit) return hit;
+        }
+        return undefined;
+      }
+      if ("type" in node && "props" in node) {
+        const el = node as { type: unknown; props: Record<string, unknown> };
+        if (pred(el)) return el;
+        return findElement(el.props.children as ReactNode, pred);
+      }
+      return undefined;
+    };
+
+    try {
+      let tree = renderTree();
+      const videoEl = findElement(tree, (el) => el.type === "video");
+      expect(videoEl).toBeDefined();
+      expect(typeof videoEl!.props.onError).toBe("function");
+
+      (videoEl!.props.onError as () => void)();
+      tree = renderTree();
+
+      const fallbackBtn = findElement(
+        tree,
+        (el) =>
+          el.type === "button" &&
+          collectText(el.props.children as ReactNode).includes(
+            "Video codec unavailable on this device — Download to play",
+          ),
+      );
+      expect(fallbackBtn).toBeDefined();
+
+      await (fallbackBtn!.props.onClick as (e?: { stopPropagation: () => void }) => Promise<void>)({
+        stopPropagation: () => {},
+      });
+      expect(saveSpy).toHaveBeenCalledWith("conv-mov", "msg-mov");
+    } finally {
+      hookOverride.current = null;
+      saveSpy.mockRestore();
+    }
   });
 });

@@ -101,6 +101,10 @@ fn sample_session(user_id: Uuid, access_token: String, refresh_token: String) ->
         quick_send_emojis: HashMap::new(),
         quick_reaction_emojis: Vec::new(),
         phone_drop_pairing: None,
+        synced_state_version: 0,
+        synced_state_snapshot: None,
+        pinned_conversation_ids: Vec::new(),
+        manually_unread_conversation_ids: Vec::new(),
     }
 }
 

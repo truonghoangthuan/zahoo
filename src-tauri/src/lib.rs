@@ -1,5 +1,5 @@
 pub mod commands;
-pub mod crypto;
+pub use zahoo_crypto as crypto;
 pub mod platform;
 pub mod state;
 pub mod supabase;

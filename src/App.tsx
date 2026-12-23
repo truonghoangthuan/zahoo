@@ -393,6 +393,7 @@ export function App() {
       setPinnedConversationIds((prev) => {
         const next = togglePinnedConversationId(prev, conversationId);
         savePinnedConversationIds(user.id, next);
+        void tauriClient.preferencesUpdate({ pinnedConversationIds: next }).catch(() => {});
         return next;
       });
     },
@@ -484,6 +485,8 @@ export function App() {
     setSavedBookmarks,
     setBookmarkedMessageIds,
     setArchivedConversationIds,
+    setPinnedConversationIds,
+    setManuallyUnreadConversationIds,
     setTimedMutes,
     setContactNicknames,
     setQuickSendEmojis,
@@ -523,6 +526,9 @@ export function App() {
       setManuallyUnreadConversationIds((prev) => {
         const next = toggleManuallyUnreadConversationId(prev, conversationId);
         saveManuallyUnreadConversationIds(user.id, next);
+        void tauriClient
+          .preferencesUpdate({ manuallyUnreadConversationIds: next })
+          .catch(() => {});
         return next;
       });
     },
@@ -543,6 +549,9 @@ export function App() {
         if (!prev.includes(conversationId)) return prev;
         const next = prev.filter((id) => id !== conversationId);
         saveManuallyUnreadConversationIds(user.id, next);
+        void tauriClient
+          .preferencesUpdate({ manuallyUnreadConversationIds: next })
+          .catch(() => {});
         return next;
       });
     },
@@ -807,6 +816,7 @@ export function App() {
     setManuallyUnreadConversationIds((prev) => {
       if (prev.length === 0) return prev;
       saveManuallyUnreadConversationIds(user.id, []);
+      void tauriClient.preferencesUpdate({ manuallyUnreadConversationIds: [] }).catch(() => {});
       return [];
     });
     const latestTs =
@@ -1310,6 +1320,21 @@ export function App() {
       setMutedConversationIds(payload.muted_conversation_ids);
       setTimedMutes(payload.timed_mutes);
       setArchivedConversationIds(payload.archived_conversation_ids);
+      if (payload.pinned_conversation_ids) {
+        if (userRef.current) {
+          savePinnedConversationIds(userRef.current.id, payload.pinned_conversation_ids);
+        }
+        setPinnedConversationIds(payload.pinned_conversation_ids);
+      }
+      if (payload.manually_unread_conversation_ids) {
+        if (userRef.current) {
+          saveManuallyUnreadConversationIds(
+            userRef.current.id,
+            payload.manually_unread_conversation_ids
+          );
+        }
+        setManuallyUnreadConversationIds(payload.manually_unread_conversation_ids);
+      }
     },
     onMessagesExpired: ({ conversation_id, message_ids }) => {
       const expiredSet = new Set(message_ids);
@@ -1863,6 +1888,16 @@ export function App() {
                     setQuickReactionEmojis,
                     setBookmarkedMessageIds,
                     setArchivedConversationIds,
+                    setPinnedConversationIds: (ids) => {
+                      if (restored.profile) savePinnedConversationIds(restored.profile.id, ids);
+                      setPinnedConversationIds(ids);
+                    },
+                    setManuallyUnreadConversationIds: (ids) => {
+                      if (restored.profile) {
+                        saveManuallyUnreadConversationIds(restored.profile.id, ids);
+                      }
+                      setManuallyUnreadConversationIds(ids);
+                    },
                     setTimedMutes,
                     hydrateAlertModes,
                   });
@@ -1881,6 +1916,16 @@ export function App() {
                     setQuickReactionEmojis,
                     setBookmarkedMessageIds,
                     setArchivedConversationIds,
+                    setPinnedConversationIds: (ids) => {
+                      if (restored.profile) savePinnedConversationIds(restored.profile.id, ids);
+                      setPinnedConversationIds(ids);
+                    },
+                    setManuallyUnreadConversationIds: (ids) => {
+                      if (restored.profile) {
+                        saveManuallyUnreadConversationIds(restored.profile.id, ids);
+                      }
+                      setManuallyUnreadConversationIds(ids);
+                    },
                     setTimedMutes,
                     hydrateAlertModes,
                   });

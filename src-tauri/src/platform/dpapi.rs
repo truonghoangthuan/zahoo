@@ -168,6 +168,14 @@ pub struct DpapiProtectedSession {
     pub quick_reaction_emojis: Vec<String>,
     #[serde(default)]
     pub phone_drop_pairing: Option<PersistedPhoneDropPairing>,
+    #[serde(default)]
+    pub synced_state_version: u64,
+    #[serde(default)]
+    pub synced_state_snapshot: Option<crate::crypto::user_state::SyncedUserStateV1>,
+    #[serde(default)]
+    pub pinned_conversation_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub manually_unread_conversation_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +216,78 @@ impl Drop for DpapiProtectedEmojiPreferences {
             item.zeroize();
         }
         self.quick_reaction_emojis.clear();
+    }
+}
+
+impl DpapiProtectedSession {
+    /// Zeroizes plaintext inside `synced_state_snapshot` and clears it to `None`
+    /// while preserving `synced_state_version` (rollback protection across lock).
+    pub fn zeroize_and_clear_synced_state_snapshot(&mut self) {
+        use zeroize::Zeroize;
+        if let Some(ref mut snap) = self.synced_state_snapshot {
+            for entry in snap.bookmarks.values_mut() {
+                if let Some(ref mut b) = entry.value {
+                    b.sender_display_name.zeroize();
+                    if let Some(ref mut p) = b.text_preview {
+                        p.zeroize();
+                    }
+                    if let Some(ref mut f) = b.attachment_file_name {
+                        f.zeroize();
+                    }
+                }
+            }
+            snap.bookmarks.clear();
+            for entry in snap.contact_nicknames.values_mut() {
+                if let Some(ref mut n) = entry.value {
+                    n.zeroize();
+                }
+            }
+            snap.contact_nicknames.clear();
+            for entry in snap.quick_send_emojis.values_mut() {
+                if let Some(ref mut e) = entry.value {
+                    e.zeroize();
+                }
+            }
+            snap.quick_send_emojis.clear();
+            if let Some(ref mut list) = snap.quick_reaction_emojis.value {
+                for e in list.iter_mut() {
+                    e.zeroize();
+                }
+                list.clear();
+            }
+        }
+        self.synced_state_snapshot = None;
+    }
+
+    /// Zeroizes and clears per-user plaintext preference caches kept in RAM while
+    /// leaving `synced_state_snapshot` and `synced_state_version` intact (used right
+    /// before persisting a locked DPAPI snapshot to disk).
+    pub fn zeroize_and_clear_locked_plaintext_keeping_snapshot(&mut self) {
+        use zeroize::Zeroize;
+        for val in self.contact_nicknames.values_mut() {
+            val.zeroize();
+        }
+        self.contact_nicknames.clear();
+        for val in self.quick_send_emojis.values_mut() {
+            val.zeroize();
+        }
+        self.quick_send_emojis.clear();
+        for val in &mut self.quick_reaction_emojis {
+            val.zeroize();
+        }
+        self.quick_reaction_emojis.clear();
+        if let Some(ref mut pairing) = self.phone_drop_pairing {
+            pairing.key.zeroize();
+            pairing.drop_base_url.zeroize();
+        }
+        self.phone_drop_pairing = None;
+    }
+
+    /// Zeroizes and clears all per-user plaintext caches including
+    /// `synced_state_snapshot` while preserving `synced_state_version`.
+    pub fn zeroize_and_clear_locked_plaintext(&mut self) {
+        self.zeroize_and_clear_locked_plaintext_keeping_snapshot();
+        self.zeroize_and_clear_synced_state_snapshot();
     }
 }
 
@@ -277,22 +357,11 @@ impl Drop for DpapiProtectedSession {
         self.archived_conversation_ids.clear();
         self.timed_mutes.clear();
         self.local_read_watermarks.clear();
-        for val in self.contact_nicknames.values_mut() {
-            val.zeroize();
-        }
-        self.contact_nicknames.clear();
-        for val in self.quick_send_emojis.values_mut() {
-            val.zeroize();
-        }
-        self.quick_send_emojis.clear();
-        for val in &mut self.quick_reaction_emojis {
-            val.zeroize();
-        }
-        self.quick_reaction_emojis.clear();
-        if let Some(ref mut pairing) = self.phone_drop_pairing {
-            pairing.key.zeroize();
-            pairing.drop_base_url.zeroize();
-        }
+        self.zeroize_and_clear_locked_plaintext_keeping_snapshot();
+        self.synced_state_version = 0;
+        self.zeroize_and_clear_synced_state_snapshot();
+        self.pinned_conversation_ids.clear();
+        self.manually_unread_conversation_ids.clear();
     }
 }
 

@@ -131,6 +131,30 @@ pub struct TypingEntry {
     pub expires_at: Instant,
 }
 
+pub fn build_postgres_changes_subscriptions(user_id: Uuid) -> serde_json::Value {
+    serde_json::json!([
+        { "event": "*", "schema": "public", "table": "messages" },
+        { "event": "*", "schema": "public", "table": "message_reads" },
+        { "event": "*", "schema": "public", "table": "pinned_messages" },
+        { "event": "*", "schema": "public", "table": "message_reactions" },
+        { "event": "*", "schema": "public", "table": "poll_votes" },
+        { "event": "*", "schema": "public", "table": "poll_closures" },
+        { "event": "*", "schema": "public", "table": "conversations" },
+        { "event": "*", "schema": "public", "table": "conversation_members" },
+        { "event": "*", "schema": "public", "table": "contacts" },
+        { "event": "*", "schema": "public", "table": "contact_requests" },
+        { "event": "*", "schema": "public", "table": "blocked_users" },
+        { "event": "*", "schema": "public", "table": "phone_drop_items" },
+        { "event": "DELETE", "schema": "public", "table": "phone_drop_channels" },
+        {
+            "event": "*",
+            "schema": "public",
+            "table": "user_encrypted_state",
+            "filter": format!("user_id=eq.{user_id}")
+        }
+    ])
+}
+
 /// Manages online presence (`presence:global`), ephemeral typing state (`room:<conversation_id>`),
 /// supervised reconnection, token refresh push, and Phoenix WebSocket connection to Supabase Realtime.
 pub struct RealtimeManager {
@@ -582,21 +606,7 @@ impl RealtimeManager {
                     "event": "phx_join",
                     "payload": {
                         "config": {
-                            "postgres_changes": [
-                                { "event": "*", "schema": "public", "table": "messages" },
-                                { "event": "*", "schema": "public", "table": "message_reads" },
-                                { "event": "*", "schema": "public", "table": "pinned_messages" },
-                                { "event": "*", "schema": "public", "table": "message_reactions" },
-                                { "event": "*", "schema": "public", "table": "poll_votes" },
-                                { "event": "*", "schema": "public", "table": "poll_closures" },
-                                { "event": "*", "schema": "public", "table": "conversations" },
-                                { "event": "*", "schema": "public", "table": "conversation_members" },
-                                { "event": "*", "schema": "public", "table": "contacts" },
-                                { "event": "*", "schema": "public", "table": "contact_requests" },
-                                { "event": "*", "schema": "public", "table": "blocked_users" },
-                                { "event": "*", "schema": "public", "table": "phone_drop_items" },
-                                { "event": "DELETE", "schema": "public", "table": "phone_drop_channels" }
-                            ]
+                            "postgres_changes": build_postgres_changes_subscriptions(user_id)
                         },
                         "access_token": token
                     },

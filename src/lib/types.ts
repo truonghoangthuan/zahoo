@@ -213,6 +213,8 @@ export interface SessionRestoreDto {
   contact_nicknames: Record<string, string>;
   quick_send_emojis?: Record<string, string>;
   quick_reaction_emojis?: string[];
+  pinned_conversation_ids?: string[];
+  manually_unread_conversation_ids?: string[];
 }
 
 export type NotificationPrivacyMode = "sealed" | "sender_only" | "full_preview";

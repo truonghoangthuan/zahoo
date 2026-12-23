@@ -10,6 +10,7 @@ pub mod preferences;
 pub mod realtime;
 pub mod spoiler;
 pub mod updater;
+pub mod user_state_sync;
 
 pub use dto::*;
 pub use preferences::*;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub outbox_sending_ids: Mutex<HashSet<Uuid>>,
     pub staged_paste_cache: StagedPasteCache,
     pub phone_drop_poll_lock: tokio::sync::Mutex<()>,
+    pub sync_lock: tokio::sync::Mutex<()>,
     pub conversation_summary_cache: ConversationSummaryCache,
     pub session_path: PathBuf,
     pub preferences_path: PathBuf,
@@ -90,6 +92,7 @@ impl AppState {
             outbox_sending_ids: Mutex::new(HashSet::new()),
             staged_paste_cache: StagedPasteCache::new(),
             phone_drop_poll_lock: tokio::sync::Mutex::new(()),
+            sync_lock: tokio::sync::Mutex::new(()),
             conversation_summary_cache: ConversationSummaryCache::new(),
             session_path: default_session_path(None),
             preferences_path,
@@ -126,6 +129,7 @@ impl AppState {
             outbox_sending_ids: Mutex::new(HashSet::new()),
             staged_paste_cache: StagedPasteCache::new(),
             phone_drop_poll_lock: tokio::sync::Mutex::new(()),
+            sync_lock: tokio::sync::Mutex::new(()),
             conversation_summary_cache: ConversationSummaryCache::new(),
             session_path,
             preferences_path,
