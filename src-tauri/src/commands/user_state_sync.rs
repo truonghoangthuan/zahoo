@@ -205,18 +205,17 @@ pub(crate) fn ensure_snapshot_mut(
     cur.synced_state_snapshot.as_mut().expect("snapshot initialized")
 }
 
-fn build_local_state_for_sync(
-    sess: &DpapiProtectedSession,
-    prefs: &DesktopPreferences,
-) -> SyncedUserStateV1 {
+fn build_local_state_for_sync(sess: &DpapiProtectedSession) -> SyncedUserStateV1 {
     if let Some(ref snap) = sess.synced_state_snapshot {
         return snap.clone();
     }
     let mut temp = sess.clone();
     let snap = ensure_snapshot_mut(&mut temp);
     let now = Utc::now();
-    // Pre-existing non-empty items on a legacy session get `now` when never synced before
-    // so Device A's local state is published on first sync instead of losing to defaults.
+    // Pre-existing non-empty per-user DPAPI items on a legacy session get `now` when never
+    // synced before so Device A's local state is published on first sync instead of losing to
+    // defaults. Global `preferences.json` privacy booleans are intentionally NOT stamped here
+    // so another user's leftover local flags never overwrite this user's remote `privacy_prefs`.
     if sess.synced_state_version == 0 {
         for entry in snap.bookmarks.values_mut() {
             if entry.updated_at == DateTime::UNIX_EPOCH {
@@ -246,19 +245,6 @@ fn build_local_state_for_sync(
         }
         if snap.quick_reaction_emojis.value.is_some() {
             snap.quick_reaction_emojis.updated_at = now;
-        }
-        let default_prefs = SyncedPrivacyPrefs::default();
-        let current_prefs = SyncedPrivacyPrefs {
-            send_read_receipts: prefs.send_read_receipts,
-            show_typing_indicators: prefs.show_typing_indicators,
-            generate_link_previews: prefs.generate_link_previews,
-            share_last_active: prefs.share_last_active,
-        };
-        if current_prefs != default_prefs {
-            snap.privacy_prefs = LwwEntry {
-                value: Some(current_prefs),
-                updated_at: now,
-            };
         }
     }
     snap.clone()
@@ -656,8 +642,8 @@ pub async fn sync_user_state_now(
         sess.ed25519_private_key,
     );
     let local_version = sess.synced_state_version;
-    let local_prefs = state.preferences.lock().expect("preferences mutex").clone();
-    let local_state = build_local_state_for_sync(&sess, &local_prefs);
+    let initial_snapshot = sess.synced_state_snapshot.clone();
+    let local_state = build_local_state_for_sync(&sess);
 
     let remote_row = state
         .supabase
@@ -701,6 +687,12 @@ pub async fn sync_user_state_now(
                 )
                 .await?;
             if res.applied {
+                if res.version != target_version {
+                    return Err(AppError::new(
+                        "SYNC_VERSION_ROLLBACK",
+                        "SYNC_VERSION_ROLLBACK: server returned unexpected state version.",
+                    ));
+                }
                 final_version = res.version;
                 applied = true;
                 break;
@@ -734,14 +726,36 @@ pub async fn sync_user_state_now(
     }
 
     let merged_for_session = merged.clone();
+    let committed_state = std::sync::Arc::new(std::sync::Mutex::new(merged.clone()));
+    let committed_state_ref = std::sync::Arc::clone(&committed_state);
+    let local_changed_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let local_changed_ref = std::sync::Arc::clone(&local_changed_in_flight);
     let changed_flags = std::sync::Arc::new(std::sync::Mutex::new((false, false)));
     let changed_flags_ref = std::sync::Arc::clone(&changed_flags);
     let updated_sess = state
         .mutate_session_for_user(user_id, move |cur| {
-            let flags = apply_merged_state_to_session(cur, &merged_for_session, final_version);
+            let final_merged = if cur.synced_state_snapshot != initial_snapshot {
+                local_changed_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                match cur.synced_state_snapshot.as_ref() {
+                    Some(latest_local) => merge_synced_user_state(&merged_for_session, latest_local),
+                    None => merged_for_session.clone(),
+                }
+            } else {
+                merged_for_session.clone()
+            };
+            let flags = apply_merged_state_to_session(cur, &final_merged, final_version);
             *changed_flags_ref.lock().expect("flags lock") = flags;
+            *committed_state_ref.lock().expect("committed_state lock") = final_merged;
         })
         .await?;
+
+    let final_merged = committed_state.lock().expect("committed_state lock").clone();
+    if local_changed_in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::debug!(
+            user_id = %user_id,
+            "Re-merged in-flight local mutations during user-state sync commit"
+        );
+    }
 
     if let Some(ref s) = updated_sess {
         let (nicknames_changed, emoji_changed) = *changed_flags.lock().expect("flags lock");
@@ -785,7 +799,7 @@ pub async fn sync_user_state_now(
         prefs
             .timed_mutes_by_user
             .insert(user_id, s.timed_mutes.clone());
-        if let Some(ref privacy) = merged.privacy_prefs.value {
+        if let Some(ref privacy) = final_merged.privacy_prefs.value {
             prefs.send_read_receipts = privacy.send_read_receipts;
             prefs.show_typing_indicators = privacy.show_typing_indicators;
             prefs.generate_link_previews = privacy.generate_link_previews;
@@ -794,7 +808,7 @@ pub async fn sync_user_state_now(
         let _ = save_preferences_to_path(&state.preferences_path, &prefs);
     }
 
-    Ok(merged)
+    Ok(final_merged)
 }
 
 /// Non-fatal sync helper for desktop mutation hooks so offline edits stay queued

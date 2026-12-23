@@ -699,3 +699,390 @@ fn realtime_subscriptions_include_user_encrypted_state_filtered_to_self() {
     });
     assert!(found, "missing filtered user_encrypted_state subscription");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_flight_local_mutation_is_preserved_across_sync_commit() {
+    let fx = setup_two_device_fixture("hello");
+
+    let mut initial = SyncedUserStateV1::default();
+    initial.contact_nicknames.insert(
+        fx.peer_id,
+        LwwEntry {
+            value: Some("RemoteInitial".to_string()),
+            updated_at: Utc::now() - Duration::minutes(5),
+        },
+    );
+    let env_v1 = encrypt_and_sign_user_state(fx.user_id, 1, &initial, &fx.keys).expect("encrypt v1");
+    fx.supabase
+        .upsert_user_encrypted_state("local-tok", fx.user_id, 0, &env_v1)
+        .await
+        .expect("seed v1");
+
+    // Hold local_store lock so sync_user_state_now snapshots initial_snapshot before fetch completes.
+    let store_guard = fx.supabase.local_store.lock().expect("lock store");
+    let dev_a_sess_path = fx.device_a.session_path.clone();
+    let dev_a_session_arc = std::sync::Arc::clone(&fx.device_a.session);
+    let dev_a_file_lock = std::sync::Arc::clone(&fx.device_a.session_file_lock);
+    let sync_state = AppState::new_for_test(dev_a_sess_path, fx.supabase.clone());
+    *sync_state.session.lock().expect("sync sess") =
+        dev_a_session_arc.lock().expect("dev_a sess").clone();
+    let sync_task_state = std::sync::Arc::new(sync_state);
+    let sync_task_state_ref = std::sync::Arc::clone(&sync_task_state);
+    let uid = fx.user_id;
+    let peer_id = fx.peer_id;
+    let handle = tokio::spawn(async move {
+        sync_user_state_now(&sync_task_state_ref, uid).await
+    });
+
+    // Wait until sync_user_state_now has captured initial_snapshot and blocked on local_store.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Apply an in-flight local mutation on the same session state while network I/O is blocked.
+    contact_nickname_set_core(
+        &sync_task_state,
+        &peer_id.to_string(),
+        Some("InFlightLocalEdit".to_string()),
+    )
+    .await
+    .expect("in-flight nickname edit");
+    let _ = dev_a_file_lock;
+
+    // Release the store lock so sync_user_state_now finishes and commits.
+    drop(store_guard);
+    let committed = handle
+        .await
+        .expect("join sync task")
+        .expect("sync should succeed");
+
+    assert_eq!(
+        committed
+            .contact_nicknames
+            .get(&peer_id)
+            .and_then(|e| e.value.as_deref()),
+        Some("InFlightLocalEdit")
+    );
+    let sess_a = sync_task_state.active_session().expect("sess_a");
+    assert_eq!(
+        sess_a.contact_nicknames.get(&peer_id).map(String::as_str),
+        Some("InFlightLocalEdit")
+    );
+
+    // Subsequent sync pushes the preserved in-flight edit to Device B.
+    sync_user_state_now(&sync_task_state, uid)
+        .await
+        .expect("follow-up push");
+    sync_user_state_now(&fx.device_b, uid)
+        .await
+        .expect("device B pull");
+    assert_eq!(
+        fx.device_b
+            .active_session()
+            .expect("sess_b")
+            .contact_nicknames
+            .get(&peer_id)
+            .map(String::as_str),
+        Some("InFlightLocalEdit")
+    );
+}
+
+#[tokio::test]
+async fn unchanged_conversations_skip_redundant_push_mute_upserts() {
+    let fx = setup_two_device_fixture("mute check");
+    let conv_b = Uuid::new_v4();
+
+    // Mute conv_a first.
+    let mut modes = HashMap::new();
+    modes.insert(fx.conv_id.to_string(), ConversationAlertMode::Muted);
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            conversation_alert_modes: Some(modes),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("mute conv_a");
+
+    let conv_a_ts_1 = fx
+        .supabase
+        .local_store
+        .lock()
+        .expect("store lock")
+        .push_muted_conversations
+        .get(&(fx.user_id, fx.conv_id))
+        .expect("conv_a row")
+        .updated_at;
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    // Update modes keeping conv_a unchanged (Muted) while muting conv_b.
+    let mut modes = HashMap::new();
+    modes.insert(fx.conv_id.to_string(), ConversationAlertMode::Muted);
+    modes.insert(conv_b.to_string(), ConversationAlertMode::Muted);
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            conversation_alert_modes: Some(modes),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("mute conv_b alongside unchanged conv_a");
+
+    {
+        let store = fx.supabase.local_store.lock().expect("store lock");
+        let conv_a_ts_2 = store
+            .push_muted_conversations
+            .get(&(fx.user_id, fx.conv_id))
+            .expect("conv_a row")
+            .updated_at;
+        assert_eq!(conv_a_ts_2, conv_a_ts_1, "unchanged conv_a must not be rewritten");
+        assert!(store
+            .push_muted_conversations
+            .contains_key(&(fx.user_id, conv_b)));
+    }
+
+    // Now test timed_mutes diff: set timed mute on conv_a, then add conv_b leaving conv_a identical.
+    let until_a = Utc::now() + Duration::hours(1);
+    let mut timed = HashMap::new();
+    timed.insert(
+        fx.conv_id.to_string(),
+        TimedMuteDto {
+            muted_until: until_a,
+            previous_mode: ConversationAlertMode::All,
+        },
+    );
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            timed_mutes: Some(timed.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("timed mute conv_a");
+
+    let conv_a_timed_ts_1 = fx
+        .supabase
+        .local_store
+        .lock()
+        .expect("store lock")
+        .push_muted_conversations
+        .get(&(fx.user_id, fx.conv_id))
+        .expect("conv_a timed row")
+        .updated_at;
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let until_b = Utc::now() + Duration::hours(8);
+    timed.insert(
+        conv_b.to_string(),
+        TimedMuteDto {
+            muted_until: until_b,
+            previous_mode: ConversationAlertMode::All,
+        },
+    );
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            timed_mutes: Some(timed),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("timed mute conv_b alongside unchanged conv_a");
+
+    let store = fx.supabase.local_store.lock().expect("store lock");
+    let conv_a_timed_ts_2 = store
+        .push_muted_conversations
+        .get(&(fx.user_id, fx.conv_id))
+        .expect("conv_a timed row")
+        .updated_at;
+    assert_eq!(
+        conv_a_timed_ts_2, conv_a_timed_ts_1,
+        "unchanged timed mute on conv_a must not be rewritten"
+    );
+    assert_eq!(
+        store
+            .push_muted_conversations
+            .get(&(fx.user_id, conv_b))
+            .expect("conv_b timed row")
+            .muted_until,
+        Some(until_b)
+    );
+}
+
+#[tokio::test]
+async fn first_sync_does_not_bleed_global_preferences_privacy_into_remote_state() {
+    use private_talk_lib::crypto::user_state::SyncedPrivacyPrefs;
+
+    let fx = setup_two_device_fixture("privacy");
+
+    let remote_privacy = SyncedPrivacyPrefs {
+        send_read_receipts: false,
+        show_typing_indicators: false,
+        generate_link_previews: true,
+        share_last_active: false,
+    };
+    let mut remote = SyncedUserStateV1::default();
+    remote.privacy_prefs = LwwEntry {
+        value: Some(remote_privacy.clone()),
+        updated_at: Utc::now() - Duration::minutes(10),
+    };
+    let env_v1 = encrypt_and_sign_user_state(fx.user_id, 1, &remote, &fx.keys).expect("encrypt v1");
+    fx.supabase
+        .upsert_user_encrypted_state("local-tok", fx.user_id, 0, &env_v1)
+        .await
+        .expect("seed v1");
+
+    // Simulate leftover global preferences.json from another user on Device B.
+    {
+        let mut prefs = fx.device_b.preferences.lock().expect("prefs lock");
+        prefs.send_read_receipts = true;
+        prefs.show_typing_indicators = true;
+        prefs.generate_link_previews = false;
+        prefs.share_last_active = true;
+    }
+
+    sync_user_state_now(&fx.device_b, fx.user_id)
+        .await
+        .expect("Device B first sync");
+
+    let remote_version = fx
+        .supabase
+        .local_store
+        .lock()
+        .expect("store lock")
+        .user_encrypted_states
+        .get(&fx.user_id)
+        .expect("row")
+        .version;
+    assert_eq!(remote_version, 1, "first sync must not overwrite remote privacy_prefs");
+
+    let prefs_after = fx.device_b.preferences.lock().expect("prefs lock");
+    assert_eq!(prefs_after.send_read_receipts, remote_privacy.send_read_receipts);
+    assert_eq!(
+        prefs_after.show_typing_indicators,
+        remote_privacy.show_typing_indicators
+    );
+    assert_eq!(
+        prefs_after.generate_link_previews,
+        remote_privacy.generate_link_previews
+    );
+    assert_eq!(prefs_after.share_last_active, remote_privacy.share_last_active);
+}
+
+#[tokio::test]
+async fn rpc_applied_true_with_mismatched_version_fails_closed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempdir().expect("tempdir");
+    let user_id = Uuid::new_v4();
+    let peer_id = Uuid::new_v4();
+    let keys = IdentityKeyPair::generate();
+
+    let mut remote_state = SyncedUserStateV1::default();
+    remote_state.contact_nicknames.insert(
+        peer_id,
+        LwwEntry {
+            value: Some("KeepLocal".to_string()),
+            updated_at: Utc::now() - Duration::minutes(5),
+        },
+    );
+    let env_v2 =
+        encrypt_and_sign_user_state(user_id, 2, &remote_state, &keys).expect("encrypt v2");
+    let get_body = serde_json::json!([{
+        "user_id": user_id,
+        "version": 2,
+        "nonce": format!("\\x{}", hex::encode(env_v2.nonce)),
+        "ciphertext": format!("\\x{}", hex::encode(&env_v2.ciphertext)),
+        "signature": format!("\\x{}", hex::encode(env_v2.signature)),
+        "updated_at": Utc::now().to_rfc3339(),
+    }])
+    .to_string();
+    // Faulty/malicious RPC claims applied=true with regressed version=1 instead of target=3.
+    let rpc_body = serde_json::json!([{
+        "applied": true,
+        "version": 1,
+        "nonce": format!("\\x{}", hex::encode(env_v2.nonce)),
+        "ciphertext": format!("\\x{}", hex::encode(&env_v2.ciphertext)),
+        "signature": format!("\\x{}", hex::encode(env_v2.signature)),
+        "updated_at": Utc::now().to_rfc3339(),
+    }])
+    .to_string();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock server");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body = if req.starts_with("GET /rest/v1/user_encrypted_state") {
+                &get_body
+            } else {
+                &rpc_body
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let cfg = private_talk_lib::supabase::SupabaseConfig {
+        url: format!("http://{addr}"),
+        anon_key: "test-anon-key".to_string(),
+    };
+    let state = AppState::new_for_test(
+        dir.path().join("session.dpapi"),
+        SupabaseClient::new(Some(cfg)),
+    );
+    let mut sess = make_session(user_id, "alice", &keys);
+    sess.synced_state_version = 2;
+    sess.contact_nicknames
+        .insert(peer_id, "KeepLocal".to_string());
+    // Set a newer local edit so sync attempts to push target_version = 3.
+    let mut snap = remote_state.clone();
+    snap.contact_nicknames.insert(
+        peer_id,
+        LwwEntry {
+            value: Some("KeepLocal".to_string()),
+            updated_at: Utc::now(),
+        },
+    );
+    sess.synced_state_snapshot = Some(snap);
+    // Use a far-future exp JWT so ensure_active_session does not attempt token refresh.
+    let header_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        r#"{"alg":"HS256","typ":"JWT"}"#,
+    );
+    let payload_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        format!(r#"{{"exp":{}}}"#, Utc::now().timestamp() + 3600),
+    );
+    sess.supabase_access_token = format!("{header_b64}.{payload_b64}.sig");
+    save_session_to_path(&state.session_path, &sess).expect("save session");
+    *state.session.lock().expect("sess lock") = Some(sess);
+
+    let err = sync_user_state_now(&state, user_id)
+        .await
+        .expect_err("mismatched applied version must fail closed");
+    assert_eq!(err.code, "SYNC_VERSION_ROLLBACK");
+
+    let after = state.active_session().expect("session intact");
+    assert_eq!(after.synced_state_version, 2);
+    assert_eq!(
+        after.contact_nicknames.get(&peer_id).map(String::as_str),
+        Some("KeepLocal")
+    );
+
+    let _ = server.await;
+}

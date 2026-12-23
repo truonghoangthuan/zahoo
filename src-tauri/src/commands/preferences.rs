@@ -373,11 +373,25 @@ pub async fn preferences_update_extended_core(
                 save_preferences_to_path(&state.preferences_path, &prefs)
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
-            for cid in sess.conversation_alert_modes.keys() {
-                push_mute_cids.insert(*cid);
-            }
-            for cid in parsed_modes.keys() {
-                push_mute_cids.insert(*cid);
+            for cid in sess.conversation_alert_modes.keys().chain(parsed_modes.keys()) {
+                let prev = sess
+                    .conversation_alert_modes
+                    .get(cid)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        if sess.muted_conversation_ids.contains(cid) {
+                            ConversationAlertMode::Muted
+                        } else {
+                            ConversationAlertMode::All
+                        }
+                    });
+                let next = parsed_modes
+                    .get(cid)
+                    .copied()
+                    .unwrap_or(ConversationAlertMode::All);
+                if prev != next {
+                    push_mute_cids.insert(*cid);
+                }
             }
             state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
@@ -408,11 +422,39 @@ pub async fn preferences_update_extended_core(
             }
         }
         if let Ok(sess) = state.active_session() {
-            for cid in &sess.muted_conversation_ids {
-                push_mute_cids.insert(*cid);
+            let mut next_modes_preview = sess.conversation_alert_modes.clone();
+            for (_, m) in next_modes_preview.iter_mut() {
+                if *m == ConversationAlertMode::Muted {
+                    *m = ConversationAlertMode::All;
+                }
             }
             for cid in &parsed_muted {
-                push_mute_cids.insert(*cid);
+                next_modes_preview.insert(*cid, ConversationAlertMode::Muted);
+            }
+            for cid in sess
+                .conversation_alert_modes
+                .keys()
+                .chain(sess.muted_conversation_ids.iter())
+                .chain(next_modes_preview.keys())
+            {
+                let prev = sess
+                    .conversation_alert_modes
+                    .get(cid)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        if sess.muted_conversation_ids.contains(cid) {
+                            ConversationAlertMode::Muted
+                        } else {
+                            ConversationAlertMode::All
+                        }
+                    });
+                let next = next_modes_preview
+                    .get(cid)
+                    .copied()
+                    .unwrap_or(ConversationAlertMode::All);
+                if prev != next {
+                    push_mute_cids.insert(*cid);
+                }
             }
             let updated_session = state
                 .mutate_session_if_dirty(sess.user_id, move |cur| {
@@ -454,11 +496,10 @@ pub async fn preferences_update_extended_core(
 
     if let Ok(sess) = state.active_session() {
         if let Some(ref tm) = parsed_timed_mutes {
-            for cid in sess.timed_mutes.keys() {
-                push_mute_cids.insert(*cid);
-            }
-            for cid in tm.keys() {
-                push_mute_cids.insert(*cid);
+            for cid in sess.timed_mutes.keys().chain(tm.keys()) {
+                if sess.timed_mutes.get(cid) != tm.get(cid) {
+                    push_mute_cids.insert(*cid);
+                }
             }
         }
         if parsed_archived.is_some()
