@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { tauriClient } from "../lib/tauri-client";
+import { zahooClient } from "../lib/client";
 import type { UserProfileDto } from "../lib/types";
 import { nextFocusTransition } from "../lib/window-focus";
 
@@ -32,21 +32,23 @@ export function useWindowFocusShield({ setUser, setProfilePreview }: UseWindowFo
 
     const onFocus = () => applyFocus(!document.hidden);
     const onBlur = () => applyFocus(false);
+    const onPageHide = () => applyFocus(false);
     const onVisibilityChange = () => applyFocus(!document.hidden && document.hasFocus());
 
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
+    window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     let active = true;
-    const unlistenPromise = tauriClient
+    const unlistenPromise = zahooClient
       .onWindowFocusChanged(({ focused }) => {
         if (active) {
           applyFocus(focused && !document.hidden);
         }
       })
       .catch(() => null);
-    const unlistenProfilePromise = tauriClient
+    const unlistenProfilePromise = zahooClient
       .onSessionProfileUpdated((profile) => {
         if (active) {
           setUser((prev) => (prev && prev.id === profile.id ? profile : prev));
@@ -58,6 +60,7 @@ export function useWindowFocusShield({ setUser, setProfilePreview }: UseWindowFo
       active = false;
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unlistenPromise.then((fn) => fn?.());
       unlistenProfilePromise.then((fn) => fn?.());

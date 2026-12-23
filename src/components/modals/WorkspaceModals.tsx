@@ -1,7 +1,7 @@
 import { lazy, Suspense, type ComponentProps, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { ActiveModal, NicknameTarget } from "../../hooks/useSessionLifecycle";
 import { mergeConversationUpdate } from "../../lib/conversations";
-import { tauriClient } from "../../lib/tauri-client";
+import { zahooClient } from "../../lib/client";
 import { upsertMessageWithReplySync } from "../../lib/timeline";
 import type {
   ContactDto,
@@ -164,13 +164,13 @@ export function WorkspaceModals({
           onLogout={handleSignOut}
           quickReactionEmojis={quickReactionEmojis}
           onSetQuickReactions={async (emojis) => {
-            const prefs = await tauriClient.quickReactionsSet(emojis);
+            const prefs = await zahooClient.quickReactionsSet(emojis);
             setQuickSendEmojis(prefs.quick_send_emojis);
             setQuickReactionEmojis(prefs.quick_reaction_emojis);
           }}
           onClose={() => setActiveModal(null)}
           onSave={async (dn, avatarPath) => {
-            const updated = await tauriClient.profileUpdate(dn, avatarPath);
+            const updated = await zahooClient.profileUpdate(dn, avatarPath);
             setUser(updated);
           }}
         />
@@ -184,7 +184,7 @@ export function WorkspaceModals({
           conversation={activeConversation}
           onClose={() => setActiveModal(null)}
           onCreateGroup={async (name, memberIds, avatarFilePath, topic) => {
-            const created = await tauriClient.conversationCreateGroup(
+            const created = await zahooClient.conversationCreateGroup(
               name,
               memberIds,
               avatarFilePath,
@@ -194,23 +194,23 @@ export function WorkspaceModals({
             handleSelectConversation(created.id);
           }}
           onRenameGroup={async (cid, name) => {
-            const updated = await tauriClient.conversationRenameGroup(cid, name);
+            const updated = await zahooClient.conversationRenameGroup(cid, name);
             setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onUpdateGroupAvatar={async (cid, avatarFilePath) => {
-            const updated = await tauriClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
+            const updated = await zahooClient.conversationUpdateGroupAvatar(cid, avatarFilePath);
             setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onUpdateGroupTopic={async (cid, topic) => {
-            const updated = await tauriClient.conversationUpdateGroupTopic(cid, topic);
+            const updated = await zahooClient.conversationUpdateGroupTopic(cid, topic);
             setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onAddMember={async (cid, uid) => {
-            const updated = await tauriClient.conversationAddGroupMember(cid, uid);
+            const updated = await zahooClient.conversationAddGroupMember(cid, uid);
             setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onRemoveMember={async (cid, uid) => {
-            const updated = await tauriClient.conversationRemoveGroupMember(cid, uid);
+            const updated = await zahooClient.conversationRemoveGroupMember(cid, uid);
             setConversations((prev) => mergeConversationUpdate(prev, updated));
           }}
           onLeaveGroup={handleLeaveGroup}
@@ -236,7 +236,7 @@ export function WorkspaceModals({
       {activeModal === "bug_report" && (
         <BugReportModal
           onSubmit={async (title, description) => {
-            await tauriClient.bugReportSubmit(title, description);
+            await zahooClient.bugReportSubmit(title, description);
           }}
           onClose={() => setActiveModal(null)}
         />
@@ -250,7 +250,7 @@ export function WorkspaceModals({
           messageCount={forwardingMessageIds.length}
           contactNicknames={contactNicknames}
           onForward={async (targetConversationId) => {
-            await tauriClient.messageForward(
+            await zahooClient.messageForward(
               activeConversation.id,
               forwardingMessageIds,
               targetConversationId
@@ -288,7 +288,7 @@ export function WorkspaceModals({
           username={nicknameTarget.username}
           currentNickname={contactNicknames[nicknameTarget.userId] ?? ""}
           onSave={async (targetUserId, nickname) => {
-            const updated = await tauriClient.contactNicknameSet(targetUserId, nickname);
+            const updated = await zahooClient.contactNicknameSet(targetUserId, nickname);
             setContactNicknames(updated);
           }}
           onClose={() => setNicknameTarget(null)}
@@ -298,7 +298,7 @@ export function WorkspaceModals({
       {activeModal === "poll_create" && activeConversation?.is_group && (
         <PollCreatorModal
           onCreate={async (question, options, allowMultiple) => {
-            const created = await tauriClient.pollCreate(
+            const created = await zahooClient.pollCreate(
               activeConversation.id,
               question,
               options,
@@ -324,7 +324,7 @@ export function WorkspaceModals({
             }
           }
           onPairCreate={async (dropBaseUrl) => {
-            const created = await tauriClient.phoneDropPairCreate(dropBaseUrl);
+            const created = await zahooClient.phoneDropPairCreate(dropBaseUrl);
             setPhoneDropStatus?.({
               paired: true,
               channel_id: created.channel_id,
@@ -335,7 +335,7 @@ export function WorkspaceModals({
             return created;
           }}
           onUnpair={async () => {
-            await tauriClient.phoneDropUnpair();
+            await zahooClient.phoneDropUnpair();
             setPhoneDropStatus?.({
               paired: false,
               channel_id: null,

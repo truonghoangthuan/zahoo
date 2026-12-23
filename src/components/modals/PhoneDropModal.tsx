@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { Check, Copy, Smartphone, Unlink, X } from "lucide-react";
 import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import type { PhoneDropPairCreatedDto, PhoneDropStatusDto } from "../../lib/types";
 
 interface PhoneDropModalProps {

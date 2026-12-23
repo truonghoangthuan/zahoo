@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Check, Copy, Forward, Image as ImageIcon, MoreHorizontal, Pencil, Pin, Quote, Reply, ShieldAlert, SmilePlus, Timer, Users, X } from "lucide-react";
-import { handleExternalLinkClick } from "../../lib/tauri-client";
+import { handleExternalLinkClick } from "../../lib/client";
 import type { MessageDto, SeenReceiptDto } from "../../lib/types";
 import { extractSelectedMessageQuote, scheduleTextareaResize } from "../../lib/composer";
 import { resolveQuickReactionEmojis } from "../../lib/reactions";

@@ -27,7 +27,7 @@ import {
   TimedMuteDto,
   TypingUserDto,
 } from "../../lib/types";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import {
   formatLastActiveLabel,
   formatSidebarTimestamp,

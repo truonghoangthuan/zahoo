@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { extractErrorCode, tauriClient } from "../lib/tauri-client";
+import { extractErrorCode, zahooClient } from "../lib/client";
 import type {
   ConversationDto,
   MessageDto,
@@ -76,7 +76,7 @@ export function useConversationMessages({
   if (!prewarmControllerRef.current) {
     prewarmControllerRef.current = createPrewarmController(
       viewCacheRef.current,
-      (cid, limit) => tauriClient.messageLoadInitial(cid, limit)
+      (cid, limit) => zahooClient.messageLoadInitial(cid, limit)
     );
   }
   const loadSeqRef = useRef(0);
@@ -164,19 +164,19 @@ export function useConversationMessages({
       return;
     }
     let active = true;
-    tauriClient
+    zahooClient
       .outboxList()
       .then((items) => {
         if (active) setOutboxItems(items);
       })
       .catch(() => {});
-    const p1 = tauriClient
+    const p1 = zahooClient
       .onOutboxUpdated((payload) => {
         if (!active) return;
         if (Array.isArray(payload?.items)) {
           setOutboxItems(payload.items);
         } else {
-          void tauriClient
+          void zahooClient
             .outboxList()
             .then((items) => {
               if (active) setOutboxItems(items);
@@ -185,7 +185,7 @@ export function useConversationMessages({
         }
       })
       .catch(() => null);
-    const p2 = tauriClient
+    const p2 = zahooClient
       .onOutboxDelivered(({ client_id, message }) => {
         if (!active) return;
         setOutboxItems((prev) => prev.filter((item) => item.client_id !== client_id));
@@ -196,7 +196,7 @@ export function useConversationMessages({
         onMessageCommitted(message);
       })
       .catch(() => null);
-    const p3 = tauriClient
+    const p3 = zahooClient
       .onMessageDeleted(({ message_id, conversation_id }) => {
         if (!active) return;
         if (conversation_id) {
@@ -246,7 +246,7 @@ export function useConversationMessages({
 
     if (!user || !selectedConversationId) {
       loadSeqRef.current += 1;
-      tauriClient.realtimeSetActiveConversation(null).catch(() => {});
+      zahooClient.realtimeSetActiveConversation(null).catch(() => {});
       setLoadingMessages(false);
       setHasMoreHistory(false);
       setMessages([]);
@@ -255,7 +255,7 @@ export function useConversationMessages({
     }
 
     const seq = ++loadSeqRef.current;
-    tauriClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
+    zahooClient.realtimeSetActiveConversation(selectedConversationId).catch(() => {});
     const unreadSnapshot =
       conversationsRef.current.find((c) => c.id === selectedConversationId)?.unread_count ?? 0;
     const pendingJump =
@@ -288,9 +288,9 @@ export function useConversationMessages({
 
     let cancelled = false;
     Promise.all([
-      tauriClient.messageLoadInitial(selectedConversationId, 50),
+      zahooClient.messageLoadInitial(selectedConversationId, 50),
       pendingJump
-        ? tauriClient.messageListAround(selectedConversationId, pendingJump.messageId, 50).catch(() => [])
+        ? zahooClient.messageListAround(selectedConversationId, pendingJump.messageId, 50).catch(() => [])
         : Promise.resolve(null),
     ])
       .then(([{ messages: list, pinned_messages: pins }, around]) => {
@@ -323,7 +323,7 @@ export function useConversationMessages({
           .reverse()
           .find((m) => m.sender_id !== user.id && !m.is_removed);
         if (lastIncoming) {
-          tauriClient
+          zahooClient
             .messageMarkSeen(selectedConversationId, lastIncoming.id)
             .then(() => {
               if (!cancelled && loadSeqRef.current === seq) {
@@ -364,7 +364,7 @@ export function useConversationMessages({
       const cid = selectedConvRef.current;
       if (cid && !messagesRef.current.some((m) => m.id === messageId)) {
         try {
-          const around = await tauriClient.messageListAround(cid, messageId, 50);
+          const around = await zahooClient.messageListAround(cid, messageId, 50);
           if (selectedConvRef.current === cid && around.length > 0) {
             const latestId = latestKnownMessageIdRef.current;
             const detached = Boolean(latestId && !around.some((m) => m.id === latestId));
@@ -413,7 +413,7 @@ export function useConversationMessages({
     if (!cid) return;
     try {
       const { messages: list, pinned_messages: pins } =
-        await tauriClient.messageLoadInitial(cid, 50);
+        await zahooClient.messageLoadInitial(cid, 50);
       if (selectedConvRef.current !== cid) return;
       latestKnownMessageIdRef.current = list[list.length - 1]?.id ?? null;
       messagesRef.current = list;
@@ -434,7 +434,7 @@ export function useConversationMessages({
     const targetCid = selectedConversationId;
     setLoadingEarlierMessages(true);
     try {
-      const older = await tauriClient.messageList(
+      const older = await zahooClient.messageList(
         targetCid,
         50,
         oldest.created_at,
@@ -491,7 +491,7 @@ export function useConversationMessages({
             link_preview: index === 0 ? linkPreview ?? null : null,
           })
         );
-        const queued = await tauriClient.outboxEnqueueBatch(convId, batchItems);
+        const queued = await zahooClient.outboxEnqueueBatch(convId, batchItems);
         setOutboxItems((prev) => {
           const next = [...prev];
           for (const q of queued) {
@@ -505,7 +505,7 @@ export function useConversationMessages({
       }
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
-        const queued = await tauriClient.outboxEnqueue(
+        const queued = await zahooClient.outboxEnqueue(
           convId,
           text,
           attachmentPath,
@@ -542,7 +542,7 @@ export function useConversationMessages({
         markLiveMessage(optimistic.id);
         setMessages((prev) => [...prev, optimistic]);
         try {
-          const sent = await tauriClient.messageSend(
+          const sent = await zahooClient.messageSend(
             convId,
             text,
             undefined,
@@ -561,7 +561,7 @@ export function useConversationMessages({
             if (selectedConvRef.current === convId) {
               setMessages((prev) => removeOptimisticMessage(prev, optimistic.id));
             }
-            const queued = await tauriClient.outboxEnqueue(
+            const queued = await zahooClient.outboxEnqueue(
               convId,
               text,
               undefined,
@@ -588,7 +588,7 @@ export function useConversationMessages({
       }
 
       try {
-        const sent = await tauriClient.messageSend(
+        const sent = await zahooClient.messageSend(
           convId,
           text,
           attachmentPath,
@@ -608,7 +608,7 @@ export function useConversationMessages({
         onMessageCommitted(sent);
       } catch (err) {
         if (extractErrorCode(err) === "NETWORK_ERROR") {
-          const queued = await tauriClient.outboxEnqueue(
+          const queued = await zahooClient.outboxEnqueue(
             convId,
             text,
             attachmentPath,
@@ -638,7 +638,7 @@ export function useConversationMessages({
 
   const handleEditMessage = useCallback(async (mid: string, text: string) => {
     const targetCid = selectedConvRef.current;
-    const updated = await tauriClient.messageEdit(mid, text);
+    const updated = await zahooClient.messageEdit(mid, text);
     if (selectedConvRef.current !== targetCid) return;
     setMessages((prev) => upsertMessageWithReplySync(prev, updated));
     setPinnedMessages((prev) => syncPinnedMessage(prev, updated));
@@ -646,7 +646,7 @@ export function useConversationMessages({
 
   const handleRemoveMessage = useCallback(async (mid: string) => {
     const targetCid = selectedConvRef.current;
-    const wiped = await tauriClient.messageRemove(mid);
+    const wiped = await zahooClient.messageRemove(mid);
     if (selectedConvRef.current !== targetCid) return;
     setMessages((prev) => upsertMessageWithReplySync(prev, wiped));
     setPinnedMessages((prev) => syncPinnedMessage(prev, wiped));
@@ -656,7 +656,7 @@ export function useConversationMessages({
     async (messageIds: string[]): Promise<string[]> => {
       if (!selectedConversationId || messageIds.length === 0) return [];
       const targetCid = selectedConversationId;
-      const res = await tauriClient.messageRemoveBatch(targetCid, messageIds);
+      const res = await zahooClient.messageRemoveBatch(targetCid, messageIds);
       if (selectedConvRef.current !== targetCid) return res.removed_ids;
       if (res.updated_messages.length > 0) {
         setMessages((prev) => {
@@ -684,7 +684,7 @@ export function useConversationMessages({
       if (!selectedConversationId) return;
       const targetCid = selectedConversationId;
       if (msg.is_pinned) {
-        await tauriClient.messageUnpin(targetCid, msg.id);
+        await zahooClient.messageUnpin(targetCid, msg.id);
         if (selectedConvRef.current !== targetCid) return;
         setMessages((prev) =>
           prev.map((m) =>
@@ -699,11 +699,11 @@ export function useConversationMessages({
           )
         );
       } else {
-        const pinned = await tauriClient.messagePin(targetCid, msg.id);
+        const pinned = await zahooClient.messagePin(targetCid, msg.id);
         if (selectedConvRef.current !== targetCid) return;
         setMessages((prev) => prev.map((m) => (m.id === msg.id ? pinned.message : m)));
       }
-      const updatedPins = await tauriClient.messageListPinned(targetCid);
+      const updatedPins = await zahooClient.messageListPinned(targetCid);
       if (selectedConvRef.current !== targetCid) return;
       setPinnedMessages(updatedPins);
     },
@@ -714,9 +714,9 @@ export function useConversationMessages({
     async (mid: string) => {
       if (!selectedConversationId) return;
       const targetCid = selectedConversationId;
-      await tauriClient.messageUnpin(targetCid, mid);
+      await zahooClient.messageUnpin(targetCid, mid);
       if (selectedConvRef.current !== targetCid) return;
-      const updatedPins = await tauriClient.messageListPinned(targetCid);
+      const updatedPins = await zahooClient.messageListPinned(targetCid);
       if (selectedConvRef.current !== targetCid) return;
       setPinnedMessages(updatedPins);
       setMessages((prev) =>
@@ -802,7 +802,7 @@ export function useConversationMessages({
         })
       );
       try {
-        const updatedReactions = await tauriClient.messageToggleReaction(
+        const updatedReactions = await zahooClient.messageToggleReaction(
           selectedConversationId,
           messageId,
           emoji
@@ -862,7 +862,7 @@ export function useConversationMessages({
         })
       );
       try {
-        const updatedPoll = await tauriClient.pollVote(
+        const updatedPoll = await zahooClient.pollVote(
           selectedConversationId,
           messageId,
           optionIndices
@@ -886,7 +886,7 @@ export function useConversationMessages({
   const handleClosePoll = useCallback(
     async (messageId: string) => {
       if (!selectedConversationId) return;
-      const updatedPoll = await tauriClient.pollClose(selectedConversationId, messageId);
+      const updatedPoll = await zahooClient.pollClose(selectedConversationId, messageId);
       setMessages((prev) =>
         prev.map((m) => (m.id === messageId ? { ...m, poll: updatedPoll } : m))
       );

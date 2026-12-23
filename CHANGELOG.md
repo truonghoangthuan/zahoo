@@ -13,7 +13,7 @@ All notable changes to Zahoo are documented here. Format loosely follows
 - **Opaque Push-Mute & DND Sync**: Projects muted, mentions-only, timed-mute, and DND states as opaque UUIDs/timestamps (`0022`) so desktop mutes silence upcoming Mobile PWA Web Push notifications without exposing plaintext.
 
 ### 💎 Improvements
-- **Shared Crypto Workspace**: Extracted `src-tauri/src/crypto/` into `crates/zahoo-crypto` and added `crates/zahoo-crypto-wasm` with golden-vector parity tests to prepare for the Mobile PWA.
+- **Shared Crypto Workspace**: Extracted `src-tauri/src/crypto/` into `crates/zahoo-crypto` and added a WebAssembly crypto crate with golden-vector parity tests to prepare for the Mobile PWA.
 - **Locked-Session Hygiene**: Zeroizes and clears `synced_state_snapshot` in RAM on lock/locked-restore while preserving version rollback guards and restoring unsynced edits from DPAPI on unlock.
 
 ## [1.4.1] - 2026-12-22

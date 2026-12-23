@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import { useDialogFocusAndEscape, useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { ProfileSecurityBackupSection } from "./ProfileSecurityBackupSection";
 import { resolveUserDisplayName } from "../../lib/conversations";
@@ -165,14 +165,14 @@ export function ProfileModal({
   const handlePickAvatar = async () => {
     setError(null);
     try {
-      const selectedPath = await tauriClient.pickAvatarFile();
+      const selectedPath = await zahooClient.pickAvatarFile();
       if (!selectedPath) return;
       const validation = validateAvatarPath(selectedPath);
       if (!validation.ok) {
         setError(validation.error);
         return;
       }
-      const preview = await tauriClient.avatarPreviewFile(selectedPath);
+      const preview = await zahooClient.avatarPreviewFile(selectedPath);
       setAvatarFilePath(selectedPath);
       setAvatarPreviewUrl(preview);
       setAvatarFailed(false);

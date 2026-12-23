@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, CircleX, Search, X } from "lucide-react";
-import { tauriClient } from "../../lib/tauri-client";
+import { zahooClient } from "../../lib/client";
 import type { ConversationMemberDto, MessageDto } from "../../lib/types";
 import { findMessageSearchMatches } from "../../lib/ui-polish";
 import { extractFreeTextForHighlight } from "../../lib/search-filters";
@@ -84,7 +84,7 @@ export function MessageSearchBar({
     }
     let cancelled = false;
     setSearching(true);
-    tauriClient
+    zahooClient
       .searchMessages(trimmed, conversationId, 100)
       .then((res) => {
         if (!cancelled) {

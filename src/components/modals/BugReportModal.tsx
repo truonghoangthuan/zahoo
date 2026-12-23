@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { Bug, CheckCircle2, X } from "lucide-react";
-import { extractErrorMessage } from "../../lib/tauri-client";
+import { extractErrorMessage } from "../../lib/client";
 import { useDialogFocusAndEscape } from "../../hooks/useDialogFocusAndEscape";
 
 const TITLE_MIN = 3;

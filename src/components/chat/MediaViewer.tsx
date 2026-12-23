@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
-import { tauriClient, extractErrorMessage } from "../../lib/tauri-client";
+import { zahooClient, extractErrorMessage } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
@@ -77,7 +77,7 @@ export function MediaViewer({
     setActionError(null);
     setDownloading(true);
     try {
-      await tauriClient.messageSaveAttachment(conversationId, messageId);
+      await zahooClient.messageSaveAttachment(conversationId, messageId);
     } catch (err) {
       setActionError(`Save failed: ${extractErrorMessage(err)}`);
     } finally {
@@ -91,7 +91,7 @@ export function MediaViewer({
     setActionError(null);
     setCopyingImage(true);
     try {
-      await tauriClient.messageCopyImage(conversationId, messageId);
+      await zahooClient.messageCopyImage(conversationId, messageId);
       setImageCopied(true);
       setTimeout(() => setImageCopied(false), 1500);
     } catch (err) {

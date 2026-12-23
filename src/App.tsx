@@ -41,7 +41,7 @@ const AuthScreen = lazy(() =>
 const LockScreen = lazy(() =>
   import("./components/modals/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
-import { extractErrorCode, tauriClient } from "./lib/tauri-client";
+import { extractErrorCode, isPwaClient, zahooClient } from "./lib/client";
 import { UserProfileCard, type ProfilePreviewTarget } from "./components/common/UserProfileCard";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
@@ -322,14 +322,14 @@ export function App() {
 
   const handleCheckUpdate = useCallback(() => {
     setUpdateBannerDismissed(false);
-    tauriClient
+    zahooClient
       .updateCheck(false)
       .then(setUpdateStatus)
       .catch(() => {});
   }, []);
 
   const handleInstallUpdate = useCallback(() => {
-    tauriClient
+    zahooClient
       .updateInstall()
       .then(setUpdateStatus)
       .catch(() => {});
@@ -393,7 +393,7 @@ export function App() {
       setPinnedConversationIds((prev) => {
         const next = togglePinnedConversationId(prev, conversationId);
         savePinnedConversationIds(user.id, next);
-        void tauriClient.preferencesUpdate({ pinnedConversationIds: next }).catch(() => {});
+        void zahooClient.preferencesUpdate({ pinnedConversationIds: next }).catch(() => {});
         return next;
       });
     },
@@ -425,7 +425,7 @@ export function App() {
       setMutedConversationIds(nextMuted);
       saveMutedConversationIds(user.id, nextMuted);
       saveConversationAlertModes(user.id, nextModes);
-      void tauriClient
+      void zahooClient
         .preferencesUpdate({ conversationAlertModes: nextModes })
         .catch(() => {});
     },
@@ -447,7 +447,7 @@ export function App() {
       setConversationAlertModes(nextModes);
       saveMutedConversationIds(user.id, next);
       saveConversationAlertModes(user.id, nextModes);
-      void tauriClient
+      void zahooClient
         .preferencesUpdate({ mutedConversationIds: next, conversationAlertModes: nextModes })
         .catch(() => {});
     },
@@ -514,7 +514,7 @@ export function App() {
       shareLastActive?: boolean;
       taskbarBadgeStyle?: TaskbarBadgeStyle;
     }) => {
-      const updated = await tauriClient.preferencesUpdate(patch);
+      const updated = await zahooClient.preferencesUpdate(patch);
       setDesktopPreferences(updated);
     },
     []
@@ -526,7 +526,7 @@ export function App() {
       setManuallyUnreadConversationIds((prev) => {
         const next = toggleManuallyUnreadConversationId(prev, conversationId);
         saveManuallyUnreadConversationIds(user.id, next);
-        void tauriClient
+        void zahooClient
           .preferencesUpdate({ manuallyUnreadConversationIds: next })
           .catch(() => {});
         return next;
@@ -549,7 +549,7 @@ export function App() {
         if (!prev.includes(conversationId)) return prev;
         const next = prev.filter((id) => id !== conversationId);
         saveManuallyUnreadConversationIds(user.id, next);
-        void tauriClient
+        void zahooClient
           .preferencesUpdate({ manuallyUnreadConversationIds: next })
           .catch(() => {});
         return next;
@@ -628,7 +628,7 @@ export function App() {
         setReconnectNotice(formatOfflineDuration(Date.now() - offlineSince));
         offlineSince = null;
       }
-      void tauriClient.outboxFlush().catch(() => {});
+      void zahooClient.outboxFlush().catch(() => {});
     };
 
     window.addEventListener("offline", handleOffline);
@@ -767,9 +767,9 @@ export function App() {
   const refreshContactsAndConversations = useCallback(async () => {
     const epoch = sessionEpochRef.current;
     const [cList, reqOverview, convList] = await Promise.all([
-      tauriClient.contactList(),
-      tauriClient.contactListRequests(),
-      tauriClient.conversationList(),
+      zahooClient.contactList(),
+      zahooClient.contactListRequests(),
+      zahooClient.conversationList(),
     ]);
     if (sessionEpochRef.current !== epoch) return;
     const serverLastActive: Record<string, string | null> = {};
@@ -811,12 +811,12 @@ export function App() {
   // (e.g. a transient network error) shouldn't block marking the rest.
   const handleMarkAllConversationsRead = useCallback(async () => {
     if (!user) return;
-    await tauriClient.conversationMarkAllRead();
+    await zahooClient.conversationMarkAllRead();
     setConversations((prev) => clearAllAttentionIds(prev));
     setManuallyUnreadConversationIds((prev) => {
       if (prev.length === 0) return prev;
       saveManuallyUnreadConversationIds(user.id, []);
-      void tauriClient.preferencesUpdate({ manuallyUnreadConversationIds: [] }).catch(() => {});
+      void zahooClient.preferencesUpdate({ manuallyUnreadConversationIds: [] }).catch(() => {});
       return [];
     });
     const latestTs =
@@ -829,12 +829,12 @@ export function App() {
   }, [user, phoneDropItems, refreshContactsAndConversations]);
 
   useEffect(() => {
-    void tauriClient.windowSetTheme(darkMode).catch(() => {});
+    void zahooClient.windowSetTheme(darkMode).catch(() => {});
   }, [darkMode]);
 
   useEffect(() => {
     let active = true;
-    const unlisten = tauriClient
+    const unlisten = zahooClient
       .onNotificationPlaySound(() => {
         if (active && myAvailabilityRef.current !== "dnd") playNotificationChime();
       })
@@ -847,7 +847,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const unlisten = tauriClient
+    const unlisten = zahooClient
       .onContactNicknamesUpdated(({ contact_nicknames }) => {
         if (!active) return;
         setContactNicknames(contact_nicknames);
@@ -861,7 +861,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const unlisten = tauriClient
+    const unlisten = zahooClient
       .onEmojiPreferencesUpdated((prefs) => {
         if (!active) return;
         setQuickSendEmojis(prefs.quick_send_emojis ?? {});
@@ -876,7 +876,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const unlisten = tauriClient
+    const unlisten = zahooClient
       .onNotificationOpenConversation(({ conversation_id }) => {
         if (!active) return;
         if (userRef.current) {
@@ -894,7 +894,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    const unlistenPromise = tauriClient.onUpdateStateChanged((status) => {
+    const unlistenPromise = zahooClient.onUpdateStateChanged((status) => {
       if (active) {
         setUpdateStatus(status);
         if (status.phase === "available") {
@@ -902,7 +902,7 @@ export function App() {
         }
       }
     });
-    tauriClient
+    zahooClient
       .updateGetStatus()
       .then((status) => {
         if (active) setUpdateStatus(status);
@@ -910,7 +910,7 @@ export function App() {
       .catch(() => {});
     const deferTimer = window.setTimeout(() => {
       if (!active) return;
-      tauriClient
+      zahooClient
         .updateCheck(true)
         .then((status) => {
           if (active) setUpdateStatus(status);
@@ -1035,7 +1035,7 @@ export function App() {
       .reverse()
       .find((m) => m.sender_id !== user.id && !m.is_removed);
     if (lastIncoming) {
-      tauriClient
+      zahooClient
         .messageMarkSeen(targetConvId, lastIncoming.id)
         .then(() => {
           handleClearConversationUnread(targetConvId);
@@ -1048,7 +1048,7 @@ export function App() {
 
   const handleAddContactByUsername = useCallback(
     async (uname: string) => {
-      const res = await tauriClient.contactAddByUsername(uname);
+      const res = await zahooClient.contactAddByUsername(uname);
       await refreshContactsAndConversations();
       return res;
     },
@@ -1057,7 +1057,7 @@ export function App() {
 
   const handleRespondContactRequest = useCallback(
     async (requesterId: string, accept: boolean) => {
-      await tauriClient.contactRespondRequest(requesterId, accept);
+      await zahooClient.contactRespondRequest(requesterId, accept);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -1065,7 +1065,7 @@ export function App() {
 
   const handleCancelContactRequest = useCallback(
     async (recipientId: string) => {
-      await tauriClient.contactCancelRequest(recipientId);
+      await zahooClient.contactCancelRequest(recipientId);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -1073,7 +1073,7 @@ export function App() {
 
   const handleRemoveContact = useCallback(
     async (contactUserId: string) => {
-      await tauriClient.contactRemove(contactUserId);
+      await zahooClient.contactRemove(contactUserId);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -1081,7 +1081,7 @@ export function App() {
 
   const handleBlockUser = useCallback(
     async (targetUserId: string) => {
-      await tauriClient.contactBlock(targetUserId);
+      await zahooClient.contactBlock(targetUserId);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -1089,7 +1089,7 @@ export function App() {
 
   const handleUnblockUser = useCallback(
     async (targetUserId: string) => {
-      await tauriClient.contactUnblock(targetUserId);
+      await zahooClient.contactUnblock(targetUserId);
       await refreshContactsAndConversations();
     },
     [refreshContactsAndConversations]
@@ -1097,7 +1097,7 @@ export function App() {
 
   const handleStartDirectChat = useCallback(
     async (contactId: string) => {
-      const conv = await tauriClient.conversationStartDirect(contactId);
+      const conv = await zahooClient.conversationStartDirect(contactId);
       await refreshContactsAndConversations();
       handleSelectConversation(conv.id);
       setSidebarTab("conversations");
@@ -1138,7 +1138,7 @@ export function App() {
 
   const handleLeaveGroup = useCallback(
     async (conversationId: string) => {
-      await tauriClient.conversationLeaveGroup(conversationId);
+      await zahooClient.conversationLeaveGroup(conversationId);
       setConversations((prev) => prev.filter((c) => c.id !== conversationId));
       handleConversationRemoved(conversationId);
     },
@@ -1161,14 +1161,14 @@ export function App() {
           (c) => c.id === selectedConversationId
         );
         if (activeConv?.is_self) return;
-        tauriClient.typingSetStatus(selectedConversationId, isTyping).catch(() => {});
+        zahooClient.typingSetStatus(selectedConversationId, isTyping).catch(() => {});
       }
     },
     [selectedConversationId, desktopPreferences.show_typing_indicators]
   );
 
   const handleOpenNoteToSelf = useCallback(async () => {
-    const conv = await tauriClient.conversationOpenNoteToSelf();
+    const conv = await zahooClient.conversationOpenNoteToSelf();
     setConversations((prev) => {
       const exists = prev.some((c) => c.id === conv.id);
       const next = exists ? prev.map((c) => (c.id === conv.id ? conv : c)) : [conv, ...prev];
@@ -1200,8 +1200,8 @@ export function App() {
     if (!cid) return;
     setConversations((prev) => removeAttentionMessageId(prev, cid, messageId));
   }, []);
-  const handleRetryOutbox = useCallback((cid: string) => void tauriClient.outboxRetry(cid), []);
-  const handleCancelOutbox = useCallback((cid: string) => void tauriClient.outboxCancel(cid), []);
+  const handleRetryOutbox = useCallback((cid: string) => void zahooClient.outboxRetry(cid), []);
+  const handleCancelOutbox = useCallback((cid: string) => void zahooClient.outboxCancel(cid), []);
   const handleForwardMessages = useCallback((ids: string[]) => setForwardingMessageIds(ids), []);
   const handleJumpToPresentCallback = useCallback(() => void handleJumpToPresent(), [handleJumpToPresent]);
   const handleCustomizeQuickReactions = useCallback(() => setActiveModal("profile"), []);
@@ -1260,7 +1260,7 @@ export function App() {
         ]);
       }
       try {
-        const res = await tauriClient.bookmarkToggle(msg.conversation_id, msg.id);
+        const res = await zahooClient.bookmarkToggle(msg.conversation_id, msg.id);
         setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
       } catch (err) {
         setBookmarkedMessageIds(prevIds);
@@ -1406,7 +1406,7 @@ export function App() {
         )
       ) {
         const epoch = sessionEpochRef.current;
-        void tauriClient
+        void zahooClient
           .conversationList()
           .then((list) => {
             if (sessionEpochRef.current !== epoch) return;
@@ -1419,7 +1419,7 @@ export function App() {
 
   const handleChangePresence = useCallback(
     async (availability: AvailabilityStatus, statusNote: string | null, expiresAt?: string | null) => {
-      const res = await tauriClient.presenceSetStatus(availability, statusNote, expiresAt);
+      const res = await zahooClient.presenceSetStatus(availability, statusNote, expiresAt);
       setMyAvailability(res.availability);
       setMyStatusNote(res.status_note);
       setMyStatusExpiresAt(res.status_expires_at ?? null);
@@ -1433,7 +1433,7 @@ export function App() {
   const refreshPhoneDropItems = useCallback(async () => {
     const epoch = sessionEpochRef.current;
     try {
-      const items = await tauriClient.phoneDropListItems();
+      const items = await zahooClient.phoneDropListItems();
       if (sessionEpochRef.current !== epoch) return;
       setPhoneDropItems(filterActivePhoneDropItems(items));
     } catch (err) {
@@ -1466,7 +1466,7 @@ export function App() {
     let cancelled = false;
     const unlisteners: Array<() => void> = [];
 
-    void tauriClient
+    void zahooClient
       .phoneDropStatus()
       .then((st) => {
         if (cancelled) return;
@@ -1480,7 +1480,7 @@ export function App() {
       .catch(() => {});
 
     void Promise.all([
-      tauriClient.onPhoneDropItemAdded((item) => {
+      zahooClient.onPhoneDropItemAdded((item) => {
         if (cancelled) return;
         setPhoneDropItems((prev) => {
           const filtered = filterActivePhoneDropItems(prev);
@@ -1490,11 +1490,11 @@ export function App() {
           );
         });
       }),
-      tauriClient.onPhoneDropItemDeleted(({ id }) => {
+      zahooClient.onPhoneDropItemDeleted(({ id }) => {
         if (cancelled) return;
         setPhoneDropItems((prev) => prev.filter((x) => x.id !== id));
       }),
-      tauriClient.onPhoneDropUnpaired(() => {
+      zahooClient.onPhoneDropUnpaired(() => {
         if (cancelled) return;
         setPhoneDropStatus({
           paired: false,
@@ -1504,9 +1504,9 @@ export function App() {
         });
         setPhoneDropItems([]);
       }),
-      tauriClient.onPhoneDropSyncNeeded(() => {
+      zahooClient.onPhoneDropSyncNeeded(() => {
         if (cancelled) return;
-        void tauriClient
+        void zahooClient
           .phoneDropStatus()
           .then((st) => {
             if (cancelled) return;
@@ -1607,7 +1607,7 @@ export function App() {
   );
 
   const handleRemoveBookmark = useCallback((cid: string, mid: string) => {
-    void tauriClient
+    void zahooClient
       .bookmarkToggle(cid, mid)
       .then((res) => {
         setBookmarkedMessageIds(new Set(res.bookmarked_message_ids));
@@ -1620,7 +1620,7 @@ export function App() {
     const cur = archivedConversationIdsRef.current;
     const next = cur.includes(cid) ? cur.filter((id) => id !== cid) : [...cur, cid];
     setArchivedConversationIds(next);
-    void tauriClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
+    void zahooClient.preferencesUpdate({ archivedConversationIds: next }).catch(() => {});
   }, []);
 
   const handleSetTimedMute = useCallback((cid: string, durationHours: number | null) => {
@@ -1643,7 +1643,7 @@ export function App() {
       setMutedConversationIds(nextMuted);
       saveConversationAlertModes(uid, nextModes);
       saveMutedConversationIds(uid, nextMuted);
-      void tauriClient
+      void zahooClient
         .preferencesUpdate({
           timedMutes: nextTimed,
           conversationAlertModes: nextModes,
@@ -1668,7 +1668,7 @@ export function App() {
     setMutedConversationIds(nextMuted);
     saveConversationAlertModes(uid, nextModes);
     saveMutedConversationIds(uid, nextMuted);
-    void tauriClient
+    void zahooClient
       .preferencesUpdate({
         timedMutes: nextTimed,
         conversationAlertModes: nextModes,
@@ -1742,19 +1742,19 @@ export function App() {
   const handleSetDisappearingTimer = useCallback(async (ttlSeconds: number | null) => {
     const cid = selectedConversationIdRef.current;
     if (!cid) return;
-    const updated = await tauriClient.conversationSetDisappearingTimer(cid, ttlSeconds);
+    const updated = await zahooClient.conversationSetDisappearingTimer(cid, ttlSeconds);
     setConversations((prev) => mergeConversationUpdate(prev, updated));
   }, []);
   const handleSetBackground = useCallback(async (imageFilePath: string | null) => {
     const cid = selectedConversationIdRef.current;
     if (!cid) return;
-    const updated = await tauriClient.conversationSetBackground(cid, imageFilePath);
+    const updated = await zahooClient.conversationSetBackground(cid, imageFilePath);
     setConversations((prev) => mergeConversationUpdate(prev, updated));
   }, []);
   const handleChangeQuickSendEmoji = useCallback(async (emoji: string | null) => {
     const cid = selectedConversationIdRef.current;
     if (!cid) return;
-    const prefs = await tauriClient.conversationQuickEmojiSet(cid, emoji);
+    const prefs = await zahooClient.conversationQuickEmojiSet(cid, emoji);
     setQuickSendEmojis(prefs.quick_send_emojis);
     setQuickReactionEmojis(prefs.quick_reaction_emojis);
   }, []);
@@ -1814,7 +1814,7 @@ export function App() {
         data-window-blurred={!isWindowFocused ? "true" : undefined}
         className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
-        <Titlebar unlocked={false} />
+        {!isPwaClient && <Titlebar unlocked={false} />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
             className={!isWindowFocused ? "h-full w-full select-none pointer-events-none" : "h-full w-full"}
@@ -1841,7 +1841,7 @@ export function App() {
         data-window-blurred={!isWindowFocused ? "true" : undefined}
         className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
-        <Titlebar unlocked={false} />
+        {!isPwaClient && <Titlebar unlocked={false} />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
             className={
@@ -1880,7 +1880,7 @@ export function App() {
                 onCheckUpdate={handleCheckUpdate}
                 onInstallUpdate={handleInstallUpdate}
                 onLogin={async (u, p) => {
-                  const restored = await tauriClient.authLogin(u, p);
+                  const restored = await zahooClient.authLogin(u, p);
                   applyHydratedSessionRestore(restored, {
                     setUser,
                     setContactNicknames,
@@ -1903,12 +1903,12 @@ export function App() {
                   });
                 }}
                 onRegister={async (u, p, dn) => {
-                  const prof = await tauriClient.authRegister(u, p, dn);
+                  const prof = await zahooClient.authRegister(u, p, dn);
                   setUser(prof);
                   hydrateAlertModes(prof.id, {}, loadMutedConversationIds(prof.id));
                 }}
                 onRecoverAccount={async (u, rk, np) => {
-                  const restored = await tauriClient.authRecoverAccount(u, rk, np);
+                  const restored = await zahooClient.authRecoverAccount(u, rk, np);
                   applyHydratedSessionRestore(restored, {
                     setUser,
                     setContactNicknames,
@@ -1944,15 +1944,17 @@ export function App() {
       data-window-blurred={!isWindowFocused ? "true" : undefined}
       className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
     >
-      <Titlebar
-        unlocked={true}
-        sidebarCollapsed={sidebarCollapsed}
-        isWindowFocused={isWindowFocused}
-        unreadConversationCount={titlebarUnreadConversationCount}
-        onToggleSidebar={handleToggleSidebar}
-        onOpenSearch={handleOpenQuickSwitcher}
-        onOpenBugReport={handleOpenBugReport}
-      />
+      {!isPwaClient && (
+        <Titlebar
+          unlocked={true}
+          sidebarCollapsed={sidebarCollapsed}
+          isWindowFocused={isWindowFocused}
+          unreadConversationCount={titlebarUnreadConversationCount}
+          onToggleSidebar={handleToggleSidebar}
+          onOpenSearch={handleOpenQuickSwitcher}
+          onOpenBugReport={handleOpenBugReport}
+        />
+      )}
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
           className={
@@ -2107,13 +2109,13 @@ export function App() {
                 use24Hour={use24Hour}
                 onOpenPairingModal={() => setActiveModal("phone_drop")}
                 onSendText={async (text) => {
-                  const item = await tauriClient.phoneDropSendText(text);
+                  const item = await zahooClient.phoneDropSendText(text);
                   setPhoneDropItems((prev) =>
                     prev.some((x) => x.id === item.id) ? prev : [...prev, item]
                   );
                 }}
                 onSendImage={async (fileName, mimeType, bytesBase64) => {
-                  const item = await tauriClient.phoneDropSendImage(
+                  const item = await zahooClient.phoneDropSendImage(
                     fileName,
                     mimeType,
                     bytesBase64
@@ -2123,13 +2125,13 @@ export function App() {
                   );
                 }}
                 onCopyImage={async (itemId) => {
-                  await tauriClient.phoneDropCopyImage(itemId);
+                  await zahooClient.phoneDropCopyImage(itemId);
                 }}
                 onSaveImage={async (itemId) => {
-                  await tauriClient.phoneDropSaveImage(itemId);
+                  await zahooClient.phoneDropSaveImage(itemId);
                 }}
                 onDeleteItem={async (itemId) => {
-                  await tauriClient.phoneDropDeleteItem(itemId);
+                  await zahooClient.phoneDropDeleteItem(itemId);
                   setPhoneDropItems((prev) => prev.filter((x) => x.id !== itemId));
                 }}
               />

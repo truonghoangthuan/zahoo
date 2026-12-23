@@ -4,7 +4,7 @@ import type { PinnedMessageDto } from "../../lib/types";
 import { resolveUserDisplayName } from "../../lib/conversations";
 import { formatFileSize, formatPinnedTimestamp } from "../../lib/formatting";
 import { getPinnedMessageBlockReason } from "../../lib/timeline";
-import { tauriClient } from "../../lib/tauri-client";
+import { zahooClient } from "../../lib/client";
 import { filterPinnedMessages } from "../../lib/ui-polish";
 import { MediaViewer } from "./MediaViewer";
 import { FormattedMessageText } from "./FormattedMessageText";
@@ -192,7 +192,7 @@ export function PinnedMessagesView({
                       <button
                         type="button"
                         onClick={() =>
-                          void tauriClient.messageSaveAttachment(
+                          void zahooClient.messageSaveAttachment(
                             message.conversation_id,
                             message.id
                           )

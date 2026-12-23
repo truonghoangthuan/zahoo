@@ -1,5 +1,5 @@
 import { AlertTriangle, Download, FileText } from "lucide-react";
-import { extractErrorMessage, tauriClient } from "../../lib/tauri-client";
+import { extractErrorMessage, zahooClient } from "../../lib/client";
 import type { MessageDto } from "../../lib/types";
 import { formatAttachmentSize, getAttachmentExtensionBadge } from "../../lib/ui-polish";
 
@@ -66,7 +66,7 @@ export function MessageFileAttachment({ message, isOwn, savingFile, setSavingFil
                           setFileSaveError(null);
                           setSavingFile(true);
                           try {
-                            await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
+                            await zahooClient.messageSaveAttachment(message.conversation_id, message.id);
                           } catch (err) {
                             setFileSaveError(extractErrorMessage(err));
                           } finally {
@@ -101,7 +101,7 @@ export function MessageFileAttachment({ message, isOwn, savingFile, setSavingFil
                               setFileSaveError(null);
                               setSavingFile(true);
                               try {
-                                await tauriClient.messageSaveAttachment(message.conversation_id, message.id);
+                                await zahooClient.messageSaveAttachment(message.conversation_id, message.id);
                               } catch (err) {
                                 setFileSaveError(extractErrorMessage(err));
                               } finally {
