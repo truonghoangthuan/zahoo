@@ -5,6 +5,17 @@ All notable changes to Zahoo are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
+### ✨ New
+- **Inline iPhone `.mov` Videos**: Added `video/quicktime` inline media support in `zahoo-crypto`, attachment picker/classification, and a download fallback in `MediaViewer` when local video codecs are unavailable.
+- **E2EE Cross-Device User-State Sync**: Syncs saved bookmarks, contact nicknames, archives, pins, manually-unread flags, alert modes, timed mutes, quick emojis, read watermarks, and privacy preferences end-to-end encrypted via `user_encrypted_state` (`0021`) with fail-closed rollback and tamper protection.
+- **Opaque Push-Mute & DND Sync**: Projects muted, mentions-only, timed-mute, and DND states as opaque UUIDs/timestamps (`0022`) so desktop mutes silence upcoming Mobile PWA Web Push notifications without exposing plaintext.
+
+### 💎 Improvements
+- **Shared Crypto Workspace**: Extracted `src-tauri/src/crypto/` into `crates/zahoo-crypto` and added `crates/zahoo-crypto-wasm` with golden-vector parity tests to prepare for the Mobile PWA.
+- **Locked-Session Hygiene**: Zeroizes and clears `synced_state_snapshot` in RAM on lock/locked-restore while preserving version rollback guards and restoring unsynced edits from DPAPI on unlock.
+
 ## [1.4.1] - 2026-12-22
 
 ### 💎 Improvements
