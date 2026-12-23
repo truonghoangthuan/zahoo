@@ -40,13 +40,16 @@ function resolveSupabaseOrigins(rawUrl: string | undefined): {
 const desktopClientPath = resolve(rootDir, "src/lib/client.ts").replace(/\\/g, "/");
 const desktopClientBase = resolve(rootDir, "src/lib/client").replace(/\\/g, "/");
 const pwaClientPath = resolve(rootDir, "src-pwa/pwa-client.ts");
+const e2ePwaMockClientPath = resolve(rootDir, "e2e/mocks/pwa-client-mock.ts");
 
 function pwaClientAliasPlugin(): Plugin {
+  const activeClientPath =
+    process.env.E2E_PWA_MOCK === "1" ? e2ePwaMockClientPath : pwaClientPath;
   return {
     name: "zahoo-pwa-client-alias",
     enforce: "pre",
     async resolveId(source, importer, options) {
-      if (!importer || source === pwaClientPath) return null;
+      if (!importer || source === activeClientPath) return null;
       const resolved = await this.resolve(source, importer, {
         ...options,
         skipSelf: true,
@@ -54,7 +57,7 @@ function pwaClientAliasPlugin(): Plugin {
       if (!resolved) return null;
       const cleanId = resolved.id.split("?")[0]!.replace(/\\/g, "/");
       if (cleanId === desktopClientPath || cleanId === desktopClientBase || cleanId === `${desktopClientBase}.tsx`) {
-        return pwaClientPath;
+        return activeClientPath;
       }
       return null;
     },
