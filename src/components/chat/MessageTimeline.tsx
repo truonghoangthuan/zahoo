@@ -510,7 +510,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   End-to-End Encrypted
                 </p>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  Messages are end-to-end encrypted before leaving your Windows device.
+                  Messages are end-to-end encrypted before leaving your device.
                 </p>
               </div>
             </div>

@@ -42,6 +42,10 @@ const LockScreen = lazy(() =>
   import("./components/modals/LockScreen").then((m) => ({ default: m.LockScreen }))
 );
 import { extractErrorCode, isPwaClient, zahooClient } from "./lib/client";
+import { useViewportMode } from "./components/mobile/useViewportMode";
+import { MobileTabBar, type MobileTab } from "./components/mobile/MobileTabBar";
+import { MobileMeView } from "./components/mobile/MobileMeView";
+import { PwaBanners } from "./components/mobile/PwaBanners";
 import { UserProfileCard, type ProfilePreviewTarget } from "./components/common/UserProfileCard";
 import { useDrafts } from "./hooks/useDrafts";
 import { useConversationMessages } from "./hooks/useConversationMessages";
@@ -208,6 +212,8 @@ export function App() {
     loadSidebarCollapsed()
   );
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("conversations");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("chats");
+  const { isMobilePwa, visualViewportHeight } = useViewportMode();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const { drafts, getDraft, flushDraft, clearDrafts } = useDrafts();
@@ -410,7 +416,65 @@ export function App() {
 
   useEffect(() => {
     setSidebarTab("conversations");
+    setMobileTab("chats");
   }, [user?.id]);
+
+  // Parse deep-link /?conversation=<uuid> on mount in PWA mode.
+  useEffect(() => {
+    if (!isPwaClient || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const convId = params.get("conversation");
+    if (convId && /^[0-9a-f-]{36}$/i.test(convId)) {
+      pendingOpenConversationIdRef.current = convId;
+      window.history.replaceState(null, "", "/");
+    }
+  }, []);
+
+  // Sync unread count to app badge in PWA mode.
+  useEffect(() => {
+    if (!isPwaClient || typeof navigator === "undefined") return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    const totalUnread = sumUnreadExcludingMuted(conversations, mutedConversationIds);
+    if (totalUnread > 0 && typeof nav.setAppBadge === "function") {
+      void nav.setAppBadge(totalUnread).catch(() => {});
+    } else if (totalUnread === 0 && typeof nav.clearAppBadge === "function") {
+      void nav.clearAppBadge().catch(() => {});
+    }
+  }, [conversations, mutedConversationIds]);
+
+  // Handle Android back / iOS swipe-back while viewing a conversation on mobile PWA.
+  useEffect(() => {
+    if (!isMobilePwa || typeof window === "undefined") return;
+    const onPopState = () => {
+      if (selectedConversationIdRef.current !== null) {
+        setSelectedConversationId(null);
+        setInspectorOpen(false);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [isMobilePwa]);
+
+  const handleMobileTabChange = useCallback((tab: MobileTab) => {
+    setMobileTab(tab);
+    if (tab === "chats") setSidebarTab("conversations");
+    else if (tab === "contacts") setSidebarTab("contacts");
+    else if (tab === "saved") setSidebarTab("saved");
+  }, []);
+
+  const handleMobileBack = useCallback(() => {
+    setSelectedConversationId(null);
+    setInspectorOpen(false);
+    if (
+      typeof window !== "undefined" &&
+      (window.history.state as { zahooConvId?: string } | null)?.zahooConvId
+    ) {
+      window.history.back();
+    }
+  }, []);
 
   const handleSetConversationAlertMode = useCallback(
     (conversationId: string, mode: ConversationAlertMode) => {
@@ -541,6 +605,12 @@ export function App() {
   const handleSelectConversation = useCallback(
     (conversationId: string) => {
       setSelectedConversationId(conversationId);
+      if (isMobilePwa && typeof window !== "undefined") {
+        const curState = window.history.state as { zahooConvId?: string } | null;
+        if (curState?.zahooConvId !== conversationId) {
+          window.history.pushState({ zahooConvId: conversationId }, "", "");
+        }
+      }
       if (typeof window !== "undefined" && window.innerWidth < NARROW_LAYOUT_BREAKPOINT_PX) {
         setSidebarCollapsed(true);
       }
@@ -555,7 +625,7 @@ export function App() {
         return next;
       });
     },
-    [user]
+    [user, isMobilePwa]
   );
   handleSelectConversationRef.current = handleSelectConversation;
 
@@ -1775,13 +1845,30 @@ export function App() {
     [handleSetTimedMute]
   );
 
+  const rootHeightClass = isPwaClient ? "h-dvh" : "h-screen";
+  const rootHeightStyle =
+    isMobilePwa && visualViewportHeight ? { height: `${visualViewportHeight}px` } : undefined;
+
+  const mobileUnreadCount = useMemo(
+    () =>
+      conversations.filter(
+        (c) =>
+          !archivedConversationIdSet.has(c.id) &&
+          (c.unread_count > 0 || manuallyUnreadConversationIdSet.has(c.id))
+      ).length,
+    [conversations, archivedConversationIdSet, manuallyUnreadConversationIdSet]
+  );
+
   if (booting) {
     return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]">
+      <div
+        className={`${rootHeightClass} w-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] text-xs text-[var(--text-muted)]`}
+        style={rootHeightStyle}
+      >
         <img src={appIcon} alt="Zahoo" className="w-12 h-12 rounded-2xl object-cover shadow-md" />
         <div className="flex items-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-text)]" aria-hidden="true" />
-          <span>Restoring Windows DPAPI session...</span>
+          <span>{isPwaClient ? "Restoring encrypted session..." : "Restoring Windows DPAPI session..."}</span>
         </div>
       </div>
     );
@@ -1812,9 +1899,11 @@ export function App() {
     return (
       <div
         data-window-blurred={!isWindowFocused ? "true" : undefined}
-        className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+        className={`flex flex-col ${rootHeightClass} w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]`}
+        style={rootHeightStyle}
       >
         {!isPwaClient && <Titlebar unlocked={false} />}
+        {isPwaClient && <PwaBanners />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
             className={!isWindowFocused ? "h-full w-full select-none pointer-events-none" : "h-full w-full"}
@@ -1839,9 +1928,11 @@ export function App() {
     return (
       <div
         data-window-blurred={!isWindowFocused ? "true" : undefined}
-        className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+        className={`flex flex-col ${rootHeightClass} w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]`}
+        style={rootHeightStyle}
       >
         {!isPwaClient && <Titlebar unlocked={false} />}
+        {isPwaClient && <PwaBanners />}
         <div className="relative flex-1 min-h-0 overflow-hidden">
           <div
             className={
@@ -1939,10 +2030,354 @@ export function App() {
     );
   }
 
+  const conversationStageContent = (
+    <>
+      {!isOnline && (
+        <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-alert)]/10 text-[var(--status-alert-text)] flex items-center gap-2 text-xs">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            You&rsquo;re offline. New messages are queued locally and will send automatically when reconnected.
+          </span>
+        </div>
+      )}
+      {isOnline && reconnectNotice && (
+        <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-online)]/10 text-[var(--status-online-text)] flex items-center justify-between gap-3 text-xs">
+          <span className="inline-flex items-center gap-2">
+            <Wifi className="w-3.5 h-3.5 shrink-0" />
+            Back online — you were offline for {reconnectNotice}.
+          </span>
+          <button
+            type="button"
+            onClick={() => setReconnectNotice(null)}
+            className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {!isPwaClient && updateStatus.phase === "available" && !updateBannerDismissed && (
+        <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--accent-primary)]/10 flex items-center justify-between gap-3 text-xs">
+          <span>
+            Zahoo v{updateStatus.latest_version} is available.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleInstallUpdate}
+              className="ui-btn-primary !min-h-7 !px-2.5 !py-1 text-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Update
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateBannerDismissed(true)}
+              className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {!isPwaClient && selectedConversationId === PHONE_DROP_CONVERSATION_ID ? (
+        <PhoneDropConversationView
+          status={phoneDropStatus}
+          items={phoneDropItems}
+          use24Hour={use24Hour}
+          onOpenPairingModal={() => setActiveModal("phone_drop")}
+          onSendText={async (text) => {
+            const item = await zahooClient.phoneDropSendText(text);
+            setPhoneDropItems((prev) =>
+              prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+            );
+          }}
+          onSendImage={async (fileName, mimeType, bytesBase64) => {
+            const item = await zahooClient.phoneDropSendImage(
+              fileName,
+              mimeType,
+              bytesBase64
+            );
+            setPhoneDropItems((prev) =>
+              prev.some((x) => x.id === item.id) ? prev : [...prev, item]
+            );
+          }}
+          onCopyImage={async (itemId) => {
+            await zahooClient.phoneDropCopyImage(itemId);
+          }}
+          onSaveImage={async (itemId) => {
+            await zahooClient.phoneDropSaveImage(itemId);
+          }}
+          onDeleteItem={async (itemId) => {
+            await zahooClient.phoneDropDeleteItem(itemId);
+            setPhoneDropItems((prev) => prev.filter((x) => x.id !== itemId));
+          }}
+        />
+      ) : activeConversation ? (
+        <>
+          <ChatHeader
+            conversation={activeConversation}
+            currentUserId={user.id}
+            inspectorOpen={inspectorOpen}
+            pinnedCount={pinnedMessages.length}
+            searchOpen={searchOpen}
+            onToggleInspector={handleToggleInspector}
+            onToggleSearch={handleToggleSearch}
+            onOpenGroupDrawer={handleOpenGroupDrawer}
+            contactNicknames={contactNicknames}
+            isWindowFocused={isWindowFocused}
+            onAvatarClick={handleAvatarClick}
+            onBack={isMobilePwa ? handleMobileBack : undefined}
+          />
+          {pinnedMessages.length > 0 && (
+            <PinnedMessageBanner
+              conversationId={activeConversation.id}
+              pinnedMessages={pinnedMessages}
+              contactNicknames={contactNicknames}
+              onJumpToMessage={scrollToMessage}
+              onOpenAllPins={handleOpenAllPins}
+            />
+          )}
+          {searchOpen && (
+            <Suspense fallback={null}>
+              <MessageSearchBar
+                conversationId={activeConversation.id}
+                messages={messages}
+                members={activeConversation.members}
+                currentUserId={user.id}
+                contactNicknames={contactNicknames}
+                onJumpToMessage={scrollToMessage}
+                onClose={() => {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }}
+                onQueryChange={setSearchQuery}
+              />
+            </Suspense>
+          )}
+          <MessageTimeline
+            key={`timeline-${activeConversation.id}`}
+            conversationId={activeConversation.id}
+            messages={messages}
+            currentUserId={user.id}
+            highlightedMessageId={highlightedMessageId}
+            unreadDividerMessageId={unreadDividerMessageId}
+            liveMessageIds={liveMessageIds}
+            loadingMessages={loadingMessages}
+            searchQuery={searchOpen ? searchQuery : ""}
+            currentUsername={user.username}
+            use24Hour={use24Hour}
+            spoilerResetVersion={spoilerResetVersion}
+            hasMoreHistory={hasMoreHistory}
+            loadingEarlier={loadingEarlierMessages}
+            onLoadEarlier={handleLoadEarlierMessages}
+            onEditMessage={handleEditMessage}
+            onRemoveMessage={handleRemoveMessage}
+            onRemoveMessagesBatch={handleRemoveMessagesBatchWithCleanup}
+            onReplyMessage={handleStartReply}
+            onTogglePinMessage={handleTogglePinMessage}
+            onToggleReaction={handleToggleReaction}
+            bookmarkedMessageIds={bookmarkedMessageIds}
+            onToggleBookmarkMessage={handleToggleBookmarkMessage}
+            onJumpToMessage={scrollToMessage}
+            unreadAttentionMessageIds={activeConversation.unread_attention_message_ids}
+            onJumpToAttention={handleJumpToAttention}
+            onAttentionMessageViewed={handleAttentionMessageViewed}
+            contactNicknames={contactNicknames}
+            autoEditMessageId={autoEditMessageId}
+            onAutoEditConsumed={handleAutoEditConsumed}
+            onRetryOutbox={handleRetryOutbox}
+            onCancelOutbox={handleCancelOutbox}
+            onForwardMessages={handleForwardMessages}
+            isViewingHistorical={isViewingHistorical}
+            historicalNewCount={historicalNewCount}
+            onJumpToPresent={handleJumpToPresentCallback}
+            isGroup={activeConversation.is_group}
+            groupHostId={activeConversation.host_id}
+            onOpenLightbox={setLightboxMessageId}
+            quickReactionEmojis={quickReactionEmojis}
+            onCustomizeQuickReactions={handleCustomizeQuickReactions}
+            onVotePoll={handleVotePoll}
+            onClosePoll={handleClosePoll}
+            isWindowFocused={isWindowFocused}
+            backgroundUrl={activeConversation.background_url ?? null}
+            backgroundVerificationFailed={Boolean(
+              activeConversation.background_verification_failed
+            )}
+            onAvatarClick={handleAvatarClick}
+          />
+          <ConversationTypingIndicator
+            conversationId={activeConversation.id}
+            currentUserId={user.id}
+            contactNicknames={contactNicknames}
+          />
+          <MessageComposer
+            key={`composer-${activeConversation.id}`}
+            conversationId={activeConversation.id}
+            unlocked={Boolean(user) && !lockedSession}
+            hasOpenModal={
+              activeModal !== null ||
+              Boolean(forwardingMessageIds) ||
+              Boolean(nicknameTarget) ||
+              lightboxMessageId !== null
+            }
+            searchOpen={searchOpen}
+            initialText={getDraft(activeConversation.id)}
+            members={activeConversation.members}
+            isGroup={activeConversation.is_group}
+            contactNicknames={contactNicknames}
+            generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
+            onOpenPollCreator={
+              activeConversation.is_group ? handleOpenPollCreator : undefined
+            }
+            onEditLastMessage={handleEditLastMessage}
+            onDraftChange={handleDraftChangeForActive}
+            replyingTo={replyingTo}
+            replyQuoteText={replyQuoteText}
+            quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
+            onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
+            onCancelReply={handleCancelReply}
+            onSend={handleSendMessage}
+            onTypingChange={handleTypingChangeForActive}
+            sendShortcut={composerSendShortcut}
+          />
+        </>
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
+          <img
+            src={appIcon}
+            alt="Zahoo"
+            className="w-14 h-14 rounded-2xl object-cover shadow-md mb-3"
+          />
+          <h2 className="text-base font-semibold mb-1">
+            Zahoo Vault
+          </h2>
+          <p className="text-xs text-[var(--text-muted)] max-w-xs mb-5">
+            Select a conversation or add a contact by exact username to
+            start an encrypted chat.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarTab("contacts");
+                setSidebarCollapsed(false);
+                saveSidebarCollapsed(false);
+                requestAnimationFrame(() => {
+                  document
+                    .querySelector<HTMLInputElement>('#sidebar-panel-contacts input[type="text"]')
+                    ?.focus();
+                });
+              }}
+              className="ui-btn-primary text-xs font-medium"
+            >
+              Add Contact
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveModal("quick_switcher")}
+              className="ui-btn-secondary text-xs font-medium"
+            >
+              Quick Switcher (Ctrl+K)
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  const sidebarContent = (
+    <Sidebar
+      currentUserId={user.id}
+      contacts={contacts}
+      contactRequests={contactRequests}
+      conversations={conversations}
+      selectedConversationId={selectedConversationId}
+      mutedConversationIds={mutedConversationIds}
+      pinnedConversationIds={pinnedConversationIds}
+      manuallyUnreadConversationIds={manuallyUnreadConversationIds}
+      drafts={drafts}
+      use24Hour={use24Hour}
+      statusDock={isMobilePwa ? undefined : statusDockNode}
+      activeTab={sidebarTab}
+      onTabChange={setSidebarTab}
+      onToggleMuted={handleToggleMutedConversation}
+      conversationAlertModes={conversationAlertModes}
+      onSetConversationAlertMode={handleSetConversationAlertMode}
+      onTogglePinned={handleTogglePinnedConversation}
+      onToggleManuallyUnread={handleToggleManuallyUnreadConversation}
+      onMarkAllRead={handleMarkAllConversationsRead}
+      onAddContactByUsername={handleAddContactByUsername}
+      onRespondContactRequest={handleRespondContactRequest}
+      onCancelContactRequest={handleCancelContactRequest}
+      onRemoveContact={handleRemoveContact}
+      onBlockUser={handleBlockUser}
+      onUnblockUser={handleUnblockUser}
+      onStartDirectChat={handleStartDirectChat}
+      onSelectConversation={handleSelectConversation}
+      onOpenCreateGroup={handleOpenCreateGroup}
+      onOpenGroupSettings={handleOpenGroupSettings}
+      onLeaveGroup={handleLeaveGroup}
+      savedBookmarks={savedBookmarks}
+      onJumpToBookmark={handleJumpToBookmark}
+      onRemoveBookmark={handleRemoveBookmark}
+      archivedConversationIds={archivedConversationIds}
+      timedMutes={timedMutes}
+      onToggleArchived={handleToggleArchived}
+      onOpenNoteToSelf={handleOpenNoteToSelf}
+      contactNicknames={contactNicknames}
+      onEditNickname={setNicknameTarget}
+      onSetTimedMute={handleSetTimedMute}
+      onPrewarmConversation={
+        Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
+      }
+      phoneDropPreview={phoneDropPreview}
+      phoneDropTimestamp={latestPhoneDropItem?.created_at ?? null}
+      phoneDropUnreadCount={phoneDropUnreadCount}
+      hidePhoneDrop={isPwaClient}
+      hideTabStrip={isMobilePwa}
+    />
+  );
+
+  const inspectorContent =
+    activeConversation && inspectorOpen ? (
+      <Suspense fallback={null}>
+        <VaultInspector
+          open={inspectorOpen}
+          conversation={activeConversation}
+          currentUserId={user.id}
+          messages={messages}
+          pinnedMessages={pinnedMessages}
+          use24Hour={use24Hour}
+          spoilerResetVersion={spoilerResetVersion}
+          contactNicknames={contactNicknames}
+          onEditNickname={setNicknameTarget}
+          onAvatarClick={handleAvatarClick}
+          onClose={handleCloseInspector}
+          onJumpToMessage={scrollToMessage}
+          onUnpinMessage={handleUnpinMessage}
+          onOpenGroupDrawer={handleOpenGroupDrawer}
+          onOpenLightbox={setLightboxMessageId}
+          onSharedMediaLoaded={setHydratedSharedMedia}
+          onSetDisappearingTimer={handleSetDisappearingTimer}
+          onSetBackground={handleSetBackground}
+          quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
+          onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
+          alertMode={
+            conversationAlertModes[activeConversation.id] ??
+            (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
+          }
+          onChangeAlertMode={handleChangeActiveAlertMode}
+          timedMute={timedMutes[activeConversation.id]}
+          onSetTimedMute={handleSetActiveTimedMute}
+        />
+      </Suspense>
+    ) : undefined;
+
   return (
     <div
       data-window-blurred={!isWindowFocused ? "true" : undefined}
-      className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      className={`flex flex-col ${rootHeightClass} w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]`}
+      style={rootHeightStyle}
     >
       {!isPwaClient && (
         <Titlebar
@@ -1955,6 +2390,7 @@ export function App() {
           onOpenBugReport={handleOpenBugReport}
         />
       )}
+      {isPwaClient && <PwaBanners />}
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
           className={
@@ -1964,349 +2400,53 @@ export function App() {
           }
           aria-hidden={!isWindowFocused}
         >
-        <AppShell
-        sidebarCollapsed={sidebarCollapsed}
-        onCloseSidebar={() => setSidebarCollapsed(true)}
-        appZoom={appZoom}
-        sidebar={
-          <Sidebar
-            currentUserId={user.id}
-            contacts={contacts}
-            contactRequests={contactRequests}
-            conversations={conversations}
-            selectedConversationId={selectedConversationId}
-            mutedConversationIds={mutedConversationIds}
-            pinnedConversationIds={pinnedConversationIds}
-            manuallyUnreadConversationIds={manuallyUnreadConversationIds}
-            drafts={drafts}
-            use24Hour={use24Hour}
-            statusDock={statusDockNode}
-            activeTab={sidebarTab}
-            onTabChange={setSidebarTab}
-            onToggleMuted={handleToggleMutedConversation}
-            conversationAlertModes={conversationAlertModes}
-            onSetConversationAlertMode={handleSetConversationAlertMode}
-            onTogglePinned={handleTogglePinnedConversation}
-            onToggleManuallyUnread={handleToggleManuallyUnreadConversation}
-            onMarkAllRead={handleMarkAllConversationsRead}
-            onAddContactByUsername={handleAddContactByUsername}
-            onRespondContactRequest={handleRespondContactRequest}
-            onCancelContactRequest={handleCancelContactRequest}
-            onRemoveContact={handleRemoveContact}
-            onBlockUser={handleBlockUser}
-            onUnblockUser={handleUnblockUser}
-            onStartDirectChat={handleStartDirectChat}
-            onSelectConversation={handleSelectConversation}
-            onOpenCreateGroup={handleOpenCreateGroup}
-            onOpenGroupSettings={handleOpenGroupSettings}
-            onLeaveGroup={handleLeaveGroup}
-            savedBookmarks={savedBookmarks}
-            onJumpToBookmark={handleJumpToBookmark}
-            onRemoveBookmark={handleRemoveBookmark}
-            archivedConversationIds={archivedConversationIds}
-            timedMutes={timedMutes}
-            onToggleArchived={handleToggleArchived}
-            onOpenNoteToSelf={handleOpenNoteToSelf}
-            contactNicknames={contactNicknames}
-            onEditNickname={setNicknameTarget}
-            onSetTimedMute={handleSetTimedMute}
-            onPrewarmConversation={
-              Boolean(user) && !lockedSession && isOnline ? prewarmConversation : undefined
-            }
-            phoneDropPreview={phoneDropPreview}
-            phoneDropTimestamp={latestPhoneDropItem?.created_at ?? null}
-            phoneDropUnreadCount={phoneDropUnreadCount}
-          />
-        }
-        inspector={
-          activeConversation && inspectorOpen ? (
-            <Suspense fallback={null}>
-              <VaultInspector
-                open={inspectorOpen}
-                conversation={activeConversation}
-              currentUserId={user.id}
-              messages={messages}
-              pinnedMessages={pinnedMessages}
-              use24Hour={use24Hour}
-              spoilerResetVersion={spoilerResetVersion}
-              contactNicknames={contactNicknames}
-              onEditNickname={setNicknameTarget}
-              onAvatarClick={handleAvatarClick}
-              onClose={handleCloseInspector}
-              onJumpToMessage={scrollToMessage}
-              onUnpinMessage={handleUnpinMessage}
-              onOpenGroupDrawer={handleOpenGroupDrawer}
-              onOpenLightbox={setLightboxMessageId}
-              onSharedMediaLoaded={setHydratedSharedMedia}
-              onSetDisappearingTimer={handleSetDisappearingTimer}
-              onSetBackground={handleSetBackground}
-              quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
-              onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
-              alertMode={
-                conversationAlertModes[activeConversation.id] ??
-                (mutedConversationIds.includes(activeConversation.id) ? "muted" : "all")
-              }
-              onChangeAlertMode={handleChangeActiveAlertMode}
-              timedMute={timedMutes[activeConversation.id]}
-              onSetTimedMute={handleSetActiveTimedMute}
-              />
-            </Suspense>
-          ) : undefined
-        }
-        stage={
-          <>
-            {!isOnline && (
-              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-alert)]/10 text-[var(--status-alert-text)] flex items-center gap-2 text-xs">
-                <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  You&rsquo;re offline. New messages are queued locally and will send automatically when reconnected.
-                </span>
-              </div>
-            )}
-            {isOnline && reconnectNotice && (
-              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--status-online)]/10 text-[var(--status-online-text)] flex items-center justify-between gap-3 text-xs">
-                <span className="inline-flex items-center gap-2">
-                  <Wifi className="w-3.5 h-3.5 shrink-0" />
-                  Back online — you were offline for {reconnectNotice}.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setReconnectNotice(null)}
-                  className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-            {updateStatus.phase === "available" && !updateBannerDismissed && (
-              <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--accent-primary)]/10 flex items-center justify-between gap-3 text-xs">
-                <span>
-                  Zahoo v{updateStatus.latest_version} is available.
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleInstallUpdate}
-                    className="ui-btn-primary !min-h-7 !px-2.5 !py-1 text-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Update
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUpdateBannerDismissed(true)}
-                    className="ui-btn-ghost !min-h-7 !px-2 !py-0.5 text-xs"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-            {selectedConversationId === PHONE_DROP_CONVERSATION_ID ? (
-              <PhoneDropConversationView
-                status={phoneDropStatus}
-                items={phoneDropItems}
-                use24Hour={use24Hour}
-                onOpenPairingModal={() => setActiveModal("phone_drop")}
-                onSendText={async (text) => {
-                  const item = await zahooClient.phoneDropSendText(text);
-                  setPhoneDropItems((prev) =>
-                    prev.some((x) => x.id === item.id) ? prev : [...prev, item]
-                  );
-                }}
-                onSendImage={async (fileName, mimeType, bytesBase64) => {
-                  const item = await zahooClient.phoneDropSendImage(
-                    fileName,
-                    mimeType,
-                    bytesBase64
-                  );
-                  setPhoneDropItems((prev) =>
-                    prev.some((x) => x.id === item.id) ? prev : [...prev, item]
-                  );
-                }}
-                onCopyImage={async (itemId) => {
-                  await zahooClient.phoneDropCopyImage(itemId);
-                }}
-                onSaveImage={async (itemId) => {
-                  await zahooClient.phoneDropSaveImage(itemId);
-                }}
-                onDeleteItem={async (itemId) => {
-                  await zahooClient.phoneDropDeleteItem(itemId);
-                  setPhoneDropItems((prev) => prev.filter((x) => x.id !== itemId));
-                }}
-              />
-            ) : activeConversation ? (
-              <>
-                <ChatHeader
-                  conversation={activeConversation}
-                  currentUserId={user.id}
-                  inspectorOpen={inspectorOpen}
-                  pinnedCount={pinnedMessages.length}
-                  searchOpen={searchOpen}
-                  onToggleInspector={handleToggleInspector}
-                  onToggleSearch={handleToggleSearch}
-                  onOpenGroupDrawer={handleOpenGroupDrawer}
-                  contactNicknames={contactNicknames}
-                  isWindowFocused={isWindowFocused}
-                  onAvatarClick={handleAvatarClick}
-                />
-                {pinnedMessages.length > 0 && (
-                  <PinnedMessageBanner
-                    conversationId={activeConversation.id}
-                    pinnedMessages={pinnedMessages}
-                    contactNicknames={contactNicknames}
-                    onJumpToMessage={scrollToMessage}
-                    onOpenAllPins={handleOpenAllPins}
+        {isMobilePwa ? (
+          selectedConversationId !== null && activeConversation ? (
+            <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-surface)] pb-safe">
+              {conversationStageContent}
+              {inspectorContent}
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {mobileTab === "me" ? (
+                  <MobileMeView
+                    user={user}
+                    darkMode={darkMode}
+                    accentColor={accentColor}
+                    myAvailability={myAvailability}
+                    myStatusNote={myStatusNote}
+                    onChangePresence={handleChangePresence}
+                    onToggleDarkMode={handleToggleDarkMode}
+                    onChangeAccentColor={setAccentColor}
+                    onLockSession={handleLockSession}
+                    onOpenSettings={handleOpenProfile}
+                    onOpenWhatsNew={manualReleaseNotes ? () => setActiveModal("whats_new") : undefined}
+                    onOpenBugReport={handleOpenBugReport}
+                    onSignOut={handleSignOut}
                   />
+                ) : (
+                  sidebarContent
                 )}
-                {searchOpen && (
-                  <Suspense fallback={null}>
-                    <MessageSearchBar
-                      conversationId={activeConversation.id}
-                      messages={messages}
-                      members={activeConversation.members}
-                      currentUserId={user.id}
-                      contactNicknames={contactNicknames}
-                      onJumpToMessage={scrollToMessage}
-                      onClose={() => {
-                        setSearchOpen(false);
-                        setSearchQuery("");
-                      }}
-                      onQueryChange={setSearchQuery}
-                    />
-                  </Suspense>
-                )}
-                <MessageTimeline
-                  key={`timeline-${activeConversation.id}`}
-                  conversationId={activeConversation.id}
-                  messages={messages}
-                  currentUserId={user.id}
-                  highlightedMessageId={highlightedMessageId}
-                  unreadDividerMessageId={unreadDividerMessageId}
-                  liveMessageIds={liveMessageIds}
-                  loadingMessages={loadingMessages}
-                  searchQuery={searchOpen ? searchQuery : ""}
-                  currentUsername={user.username}
-                  use24Hour={use24Hour}
-                  spoilerResetVersion={spoilerResetVersion}
-                  hasMoreHistory={hasMoreHistory}
-                  loadingEarlier={loadingEarlierMessages}
-                  onLoadEarlier={handleLoadEarlierMessages}
-                  onEditMessage={handleEditMessage}
-                  onRemoveMessage={handleRemoveMessage}
-                  onRemoveMessagesBatch={handleRemoveMessagesBatchWithCleanup}
-                  onReplyMessage={handleStartReply}
-                  onTogglePinMessage={handleTogglePinMessage}
-                  onToggleReaction={handleToggleReaction}
-                  bookmarkedMessageIds={bookmarkedMessageIds}
-                  onToggleBookmarkMessage={handleToggleBookmarkMessage}
-                  onJumpToMessage={scrollToMessage}
-                  unreadAttentionMessageIds={activeConversation.unread_attention_message_ids}
-                  onJumpToAttention={handleJumpToAttention}
-                  onAttentionMessageViewed={handleAttentionMessageViewed}
-                  contactNicknames={contactNicknames}
-                  autoEditMessageId={autoEditMessageId}
-                  onAutoEditConsumed={handleAutoEditConsumed}
-                  onRetryOutbox={handleRetryOutbox}
-                  onCancelOutbox={handleCancelOutbox}
-                  onForwardMessages={handleForwardMessages}
-                  isViewingHistorical={isViewingHistorical}
-                  historicalNewCount={historicalNewCount}
-                  onJumpToPresent={handleJumpToPresentCallback}
-                  isGroup={activeConversation.is_group}
-                  groupHostId={activeConversation.host_id}
-                  onOpenLightbox={setLightboxMessageId}
-                  quickReactionEmojis={quickReactionEmojis}
-                  onCustomizeQuickReactions={handleCustomizeQuickReactions}
-                  onVotePoll={handleVotePoll}
-                  onClosePoll={handleClosePoll}
-                  isWindowFocused={isWindowFocused}
-                  backgroundUrl={activeConversation.background_url ?? null}
-                  backgroundVerificationFailed={Boolean(
-                    activeConversation.background_verification_failed
-                  )}
-                  onAvatarClick={handleAvatarClick}
-                />
-                <ConversationTypingIndicator
-                  conversationId={activeConversation.id}
-                  currentUserId={user.id}
-                  contactNicknames={contactNicknames}
-                />
-                <MessageComposer
-                  key={`composer-${activeConversation.id}`}
-                  conversationId={activeConversation.id}
-                  unlocked={Boolean(user) && !lockedSession}
-                  hasOpenModal={
-                    activeModal !== null ||
-                    Boolean(forwardingMessageIds) ||
-                    Boolean(nicknameTarget) ||
-                    lightboxMessageId !== null
-                  }
-                  searchOpen={searchOpen}
-                  initialText={getDraft(activeConversation.id)}
-                  members={activeConversation.members}
-                  isGroup={activeConversation.is_group}
-                  contactNicknames={contactNicknames}
-                  generateLinkPreviews={desktopPreferences?.generate_link_previews ?? true}
-                  onOpenPollCreator={
-                    activeConversation.is_group ? handleOpenPollCreator : undefined
-                  }
-                  onEditLastMessage={handleEditLastMessage}
-                  onDraftChange={handleDraftChangeForActive}
-                  replyingTo={replyingTo}
-                  replyQuoteText={replyQuoteText}
-                  quickSendEmoji={resolveQuickSendEmoji(quickSendEmojis, activeConversation.id)}
-                  onChangeQuickSendEmoji={handleChangeQuickSendEmoji}
-                  onCancelReply={handleCancelReply}
-                  onSend={handleSendMessage}
-                  onTypingChange={handleTypingChangeForActive}
-                  sendShortcut={composerSendShortcut}
-                />
-              </>
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
-                <img
-                  src={appIcon}
-                  alt="Zahoo"
-                  className="w-14 h-14 rounded-2xl object-cover shadow-md mb-3"
-                />
-                <h2 className="text-base font-semibold mb-1">
-                  Zahoo Vault
-                </h2>
-                <p className="text-xs text-[var(--text-muted)] max-w-xs mb-5">
-                  Select a conversation or add a contact by exact username to
-                  start an encrypted chat.
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSidebarTab("contacts");
-                      setSidebarCollapsed(false);
-                      saveSidebarCollapsed(false);
-                      requestAnimationFrame(() => {
-                        document
-                          .querySelector<HTMLInputElement>('#sidebar-panel-contacts input[type="text"]')
-                          ?.focus();
-                      });
-                    }}
-                    className="ui-btn-primary text-xs font-medium"
-                  >
-                    Add Contact
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveModal("quick_switcher")}
-                    className="ui-btn-secondary text-xs font-medium"
-                  >
-                    Quick Switcher (Ctrl+K)
-                  </button>
-                </div>
               </div>
-            )}
-          </>
-        }
-      />
+              <MobileTabBar
+                activeTab={mobileTab}
+                onTabChange={handleMobileTabChange}
+                unreadCount={mobileUnreadCount}
+                pendingRequestCount={contactRequests.incoming.length}
+              />
+            </div>
+          )
+        ) : (
+          <AppShell
+            sidebarCollapsed={sidebarCollapsed}
+            onCloseSidebar={() => setSidebarCollapsed(true)}
+            appZoom={appZoom}
+            sidebar={sidebarContent}
+            inspector={inspectorContent}
+            stage={conversationStageContent}
+          />
+        )}
 
       <WorkspaceModals
         user={user}

@@ -139,7 +139,7 @@ export function MediaViewer({
 
   const lightbox = lightboxOpen ? (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
+      className="animate-fade-in fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
       onClick={() => setLightboxOpen(false)}
       onWheel={(e) => {
         e.preventDefault();

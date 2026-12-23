@@ -62,7 +62,7 @@ it("names the viewer controls and includes the current zoom in the reset action"
   // Static rendering cannot click the thumbnail; seed the open viewer at 150%.
   initialState.mockReturnValueOnce(true).mockReturnValueOnce(1.5);
   const markup = renderImageAttachment();
-  expect(markup).toContain("fixed top-8 inset-x-0 bottom-0 z-40");
+  expect(markup).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40");
   expect(markup).not.toContain("fixed inset-0 z-50");
   for (const name of ["Close image viewer", "Zoom out", "Reset zoom (150%)", "Zoom in"]) {
     expect(markup).toContain(`aria-label="${name}"`);
@@ -122,7 +122,7 @@ describe("MediaLightbox & gallery helpers", () => {
     const markup = renderToStaticMarkup(
       <MediaLightbox items={sampleItems} activeMessageId="m3" onSelectMessageId={() => {}} />
     );
-    expect(markup).toContain("fixed top-8 inset-x-0 bottom-0 z-40");
+    expect(markup).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40");
     expect(markup).toContain("3 / 5");
     expect(markup).toContain('aria-label="Previous media"');
     expect(markup).toContain('aria-label="Next media"');
@@ -312,7 +312,7 @@ describe("MediaLightbox & gallery helpers", () => {
         }}
       />,
     );
-    expect(fallbackSpoilerLightboxHtml).toContain("fixed top-8 inset-x-0 bottom-0 z-40");
+    expect(fallbackSpoilerLightboxHtml).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40");
     expect(fallbackSpoilerLightboxHtml).toContain("Spoiler · Click to view");
     expect(fallbackSpoilerLightboxHtml).not.toContain('alt="fallback-secret.png"');
   });
@@ -421,7 +421,7 @@ describe("MediaLightbox & gallery helpers", () => {
     const markup = renderToStaticMarkup(
       <MediaLightbox items={sampleItems} activeMessageId="m1" onSelectMessageId={() => {}} />
     );
-    expect(markup).toContain("fixed top-8 inset-x-0 bottom-0 z-40");
+    expect(markup).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40");
     expect(markup).toContain("p-6 overflow-hidden");
     expect(markup).toContain("max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain");
     expect(markup).not.toContain("max-w-full max-h-full overflow-hidden rounded-lg");

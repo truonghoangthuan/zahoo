@@ -3,6 +3,7 @@
 
 :root {
   color-scheme: light;
+  --titlebar-h: 2rem;
   --bg-canvas: #F3F1EC;
   --bg-surface: #FFFFFF;
   --bg-surface-elevated: #FAF9F6;
@@ -159,6 +160,23 @@ html.dark[data-accent="cyan"] {
   --accent-primary-hover: #155E75;
   --accent-text: #67E8F9;
   --focus-ring: #67E8F9;
+}
+
+html[data-pwa="true"] {
+  --titlebar-h: 0px;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 html,

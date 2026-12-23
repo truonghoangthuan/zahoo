@@ -216,7 +216,7 @@ export function GroupManageDrawer({
 
   return (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end"
+      className="animate-fade-in fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end"
       onClick={onClose}
     >
       <div

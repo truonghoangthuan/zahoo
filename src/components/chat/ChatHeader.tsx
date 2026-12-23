@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { ResolvedImage } from "../common/ResolvedImage";
-import { Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
+import { ArrowLeft, Lock, NotebookPen, PanelRight, Search, Settings2, Timer, Users } from "lucide-react";
 import {
   resolveEffectiveLastActive,
   useLastActiveByUser,
@@ -26,6 +26,7 @@ interface ChatHeaderProps {
   contactNicknames?: Record<string, string>;
   isWindowFocused?: boolean;
   onAvatarClick?: (target: ProfilePreviewTarget, anchorRect: DOMRect) => void;
+  onBack?: () => void;
 }
 
 export const ChatHeader = memo(function ChatHeader({
@@ -42,6 +43,7 @@ export const ChatHeader = memo(function ChatHeader({
   contactNicknames,
   isWindowFocused = true,
   onAvatarClick,
+  onBack,
 }: ChatHeaderProps) {
   const storeOnlineUserIds = useOnlineUserIdSet();
   const storePresenceByUser = usePresenceByUser();
@@ -135,7 +137,17 @@ export const ChatHeader = memo(function ChatHeader({
 
   return (
     <header className="h-16 shrink-0 px-3 sm:px-5 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 flex items-center justify-between">
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back to chats"
+            className="ui-icon-btn min-h-11 min-w-11 shrink-0 -ml-1.5"
+          >
+            <ArrowLeft className="w-5 h-5" aria-hidden="true" />
+          </button>
+        )}
         <div className="relative shrink-0">
           {conversation.is_group && conversation.avatar_url && !avatarFailed ? (
             <ResolvedImage

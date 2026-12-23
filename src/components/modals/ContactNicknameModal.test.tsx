@@ -34,7 +34,7 @@ describe("ContactNicknameModal", () => {
     expect(overLimitHtml).toContain('type="submit" disabled=""');
   });
 
-  it("renders Titlebar-safe top-8 backdrop at z-[55] above GroupManageDrawer with animate-scale-in card", () => {
+  it("renders Titlebar-safe top-[var(--titlebar-h,2rem)] backdrop at z-[55] above GroupManageDrawer with animate-scale-in card", () => {
     const html = renderToStaticMarkup(
       <ContactNicknameModal
         targetUserId="u2"
@@ -45,7 +45,7 @@ describe("ContactNicknameModal", () => {
         onClose={() => {}}
       />
     );
-    expect(html).toContain("fixed top-8 inset-x-0 bottom-0 z-[55]");
+    expect(html).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-[55]");
     expect(html).toContain("bg-black/60 backdrop-blur-xs");
     expect(html).toContain("animate-scale-in");
   });

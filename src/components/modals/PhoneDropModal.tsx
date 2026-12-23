@@ -71,7 +71,7 @@ export function PhoneDropModal({
 
   return (
     <div
-      className="fixed top-8 inset-x-0 bottom-0 z-[55] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-[55] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
