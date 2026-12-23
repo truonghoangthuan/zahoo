@@ -3,6 +3,7 @@ pub mod emoji_catalog;
 pub mod kdf;
 pub mod keys;
 pub mod phone_drop;
+pub mod user_state;
 
 use thiserror::Error;
 
