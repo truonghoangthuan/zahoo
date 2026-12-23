@@ -458,6 +458,10 @@ export function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [isMobilePwa]);
 
+  useEffect(() => {
+    setMobileTab(sidebarTab === "conversations" ? "chats" : sidebarTab);
+  }, [sidebarTab]);
+
   const handleMobileTabChange = useCallback((tab: MobileTab) => {
     setMobileTab(tab);
     if (tab === "chats") setSidebarTab("conversations");
@@ -1942,7 +1946,7 @@ export function App() {
             }
             aria-hidden={!isWindowFocused}
           >
-            {updateStatus.phase === "available" && !updateBannerDismissed && (
+            {!isPwaClient && updateStatus.phase === "available" && !updateBannerDismissed && (
               <div className="fixed top-11 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] shadow-[var(--shadow-elevated)] text-xs">
                 <span>
                   Update v{updateStatus.latest_version} available
