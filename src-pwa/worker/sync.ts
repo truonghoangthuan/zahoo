@@ -114,8 +114,32 @@ function decryptRemoteChecked(
   );
 }
 
-function statesEqual(a: SyncedUserStateV1, b: SyncedUserStateV1): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, k)) return false;
+    if (!deepEqual(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
+export function statesEqual(a: SyncedUserStateV1, b: SyncedUserStateV1): boolean {
+  return deepEqual(a, b);
 }
 
 function applyMergedToSession(

@@ -15,6 +15,7 @@ import {
   WorkerUserStateSync,
   INDEFINITE_DND_UNTIL_ISO,
   emptySyncedUserState,
+  statesEqual,
   type UserStateSyncTransport,
 } from "./sync";
 import { WorkerOutbox, type OutboxItemRecord, type OutboxStatus } from "./outbox";
@@ -317,6 +318,41 @@ describe("WorkerUserStateSync", () => {
       { dndUntil: null },
     ]);
   });
+
+  it("treats key-order-different states as equal and avoids spurious CAS version bumps", async () => {
+    const sync = new WorkerUserStateSync(vaultA, server);
+    const stateA = emptySyncedUserState();
+    stateA.contact_nicknames = {
+      [ALICE_ID]: { value: "Alice", updated_at: "2026-12-20T10:00:00Z" },
+      [BOB_ID]: { value: "Bob", updated_at: "2026-12-20T10:01:00Z" },
+    };
+    const stateB = emptySyncedUserState();
+    stateB.contact_nicknames = {
+      [BOB_ID]: { updated_at: "2026-12-20T10:01:00Z", value: "Bob" },
+      [ALICE_ID]: { updated_at: "2026-12-20T10:00:00Z", value: "Alice" },
+    };
+    expect(statesEqual(stateA, stateB)).toBe(true);
+
+    // Seed version 1 with stateA on server and stateB (reversed key order) locally
+    const envV1 = encryptUserState(USER_ID, 1, stateA, keys);
+    server.row = {
+      user_id: USER_ID,
+      version: 1,
+      nonce: envV1.nonce,
+      ciphertext: envV1.ciphertext,
+      signature: envV1.signature,
+      updated_at: new Date().toISOString(),
+    };
+    const sess = await vaultA.loadSession();
+    await vaultA.saveSession({
+      ...sess!,
+      synced_state_version: 1,
+      synced_state_snapshot: stateB as unknown as Record<string, unknown>,
+    });
+
+    await sync.syncNow();
+    expect(server.row?.version).toBe(1);
+  });
 });
 
 describe("WorkerOutbox", () => {
@@ -385,6 +421,41 @@ describe("WorkerOutbox", () => {
 
     // wipeInMemoryPayloads clears ephemeral attachment buffers
     outbox.wipeInMemoryPayloads();
+  });
+
+  it("fails closed when an outbox item has attachment metadata but missing in-memory bytes", async () => {
+    const sender = vi.fn(async () => ({ messageId: "should-not-send" }));
+    const transitions: OutboxStatus[] = [];
+    const outbox = new WorkerOutbox(vault, {
+      send: sender,
+      onStatusChange: (_item, status) => transitions.push(status),
+    });
+
+    const item = await outbox.enqueue({
+      conversation_id: CONV_A,
+      text: "Check this photo",
+      attachment_file_name: "photo.png",
+      attachment_mime_type: "image/png",
+      attachment_kind: "image",
+      attachment_bytes: new Uint8Array([1, 2, 3]),
+    });
+
+    // Simulate worker reload clearing in-memory attachment payload
+    outbox.wipeInMemoryPayloads();
+
+    const flushRes = await outbox.flush();
+    expect(sender).not.toHaveBeenCalled();
+    expect(flushRes.delivered).toEqual([]);
+    expect(flushRes.failed).toHaveLength(1);
+    expect(flushRes.failed[0].error).toBe(
+      "Attachment payload unavailable after reload; please retry with file"
+    );
+    const after = await outbox.list();
+    expect(after.find((i) => i.client_id === item.client_id)?.status).toBe("failed");
+    expect(after.find((i) => i.client_id === item.client_id)?.error_message).toBe(
+      "Attachment payload unavailable after reload; please retry with file"
+    );
+    expect(transitions).toContain("failed");
   });
 });
 

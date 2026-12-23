@@ -53,10 +53,20 @@ export class WorkerOutbox {
   private readonly vault: PwaVault;
   private readonly opts: WorkerOutboxOptions;
   private readonly inMemoryPayloads = new Map<string, Uint8Array>();
+  private opQueue: Promise<void> = Promise.resolve();
 
   constructor(vault: PwaVault, opts: WorkerOutboxOptions) {
     this.vault = vault;
     this.opts = opts;
+  }
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.opQueue.then(fn, fn);
+    this.opQueue = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
   }
 
   async list(): Promise<OutboxItemRecord[]> {
@@ -100,14 +110,16 @@ export class WorkerOutbox {
     return item;
   }
 
-  async enqueueBatch(inputs: OutboxEnqueueInput[]): Promise<OutboxItemRecord[]> {
-    const existing = await this.list();
-    const created = inputs.map((input) => this.toRecord(input));
-    await this.saveItems([...existing, ...created]);
-    for (const item of created) {
-      this.opts.onStatusChange?.(item, "queued");
-    }
-    return created;
+  enqueueBatch(inputs: OutboxEnqueueInput[]): Promise<OutboxItemRecord[]> {
+    return this.runSerialized(async () => {
+      const existing = await this.list();
+      const created = inputs.map((input) => this.toRecord(input));
+      await this.saveItems([...existing, ...created]);
+      for (const item of created) {
+        this.opts.onStatusChange?.(item, "queued");
+      }
+      return created;
+    });
   }
 
   private async sendSingle(item: OutboxItemRecord): Promise<void> {
@@ -115,8 +127,24 @@ export class WorkerOutbox {
     const idx = items.findIndex((i) => i.client_id === item.client_id);
     if (idx === -1) return;
 
+    const current = items[idx];
+    const hasAttachmentMeta = Boolean(current.attachment_file_name || current.attachment_mime_type);
+    const attachmentBytes = this.inMemoryPayloads.get(item.client_id);
+    if (hasAttachmentMeta && !attachmentBytes) {
+      const message = "Attachment payload unavailable after reload; please retry with file";
+      const failedItem: OutboxItemRecord = {
+        ...current,
+        status: "failed",
+        error_message: message,
+      };
+      items[idx] = failedItem;
+      await this.saveItems(items);
+      this.opts.onStatusChange?.(failedItem, "failed");
+      throw new Error(message);
+    }
+
     const sendingItem: OutboxItemRecord = {
-      ...items[idx],
+      ...current,
       status: "sending",
       error_message: null,
     };
@@ -125,7 +153,7 @@ export class WorkerOutbox {
     this.opts.onStatusChange?.(sendingItem, "sending");
 
     try {
-      await this.opts.send(sendingItem, this.inMemoryPayloads.get(item.client_id));
+      await this.opts.send(sendingItem, attachmentBytes);
       const payload = this.inMemoryPayloads.get(item.client_id);
       if (payload) {
         zeroizeBytes(payload);
@@ -141,53 +169,59 @@ export class WorkerOutbox {
         status: "failed",
         error_message: message,
       };
-      const current = await this.list();
-      const fIdx = current.findIndex((i) => i.client_id === item.client_id);
+      const latest = await this.list();
+      const fIdx = latest.findIndex((i) => i.client_id === item.client_id);
       if (fIdx !== -1) {
-        current[fIdx] = failedItem;
-        await this.saveItems(current);
+        latest[fIdx] = failedItem;
+        await this.saveItems(latest);
       }
       this.opts.onStatusChange?.(failedItem, "failed");
       throw err;
     }
   }
 
-  async flush(): Promise<OutboxFlushResult> {
-    const items = await this.list();
-    const delivered: string[] = [];
-    const failed: Array<{ client_id: string; error: string }> = [];
+  flush(): Promise<OutboxFlushResult> {
+    return this.runSerialized(async () => {
+      const items = await this.list();
+      const delivered: string[] = [];
+      const failed: Array<{ client_id: string; error: string }> = [];
 
-    for (const item of items) {
-      if (item.status !== "queued") continue;
-      try {
-        await this.sendSingle(item);
-        delivered.push(item.client_id);
-      } catch (err) {
-        failed.push({
-          client_id: item.client_id,
-          error: err instanceof Error ? err.message : "Failed to send message",
-        });
+      for (const item of items) {
+        if (item.status !== "queued") continue;
+        try {
+          await this.sendSingle(item);
+          delivered.push(item.client_id);
+        } catch (err) {
+          failed.push({
+            client_id: item.client_id,
+            error: err instanceof Error ? err.message : "Failed to send message",
+          });
+        }
       }
-    }
 
-    return { delivered, failed };
+      return { delivered, failed };
+    });
   }
 
-  async retry(clientId: string): Promise<void> {
-    const items = await this.list();
-    const target = items.find((i) => i.client_id === clientId);
-    if (!target) return;
-    await this.sendSingle(target);
+  retry(clientId: string): Promise<void> {
+    return this.runSerialized(async () => {
+      const items = await this.list();
+      const target = items.find((i) => i.client_id === clientId);
+      if (!target) return;
+      await this.sendSingle(target);
+    });
   }
 
-  async cancel(clientId: string): Promise<void> {
-    const payload = this.inMemoryPayloads.get(clientId);
-    if (payload) {
-      zeroizeBytes(payload);
-      this.inMemoryPayloads.delete(clientId);
-    }
-    const items = (await this.list()).filter((i) => i.client_id !== clientId);
-    await this.saveItems(items);
+  cancel(clientId: string): Promise<void> {
+    return this.runSerialized(async () => {
+      const payload = this.inMemoryPayloads.get(clientId);
+      if (payload) {
+        zeroizeBytes(payload);
+        this.inMemoryPayloads.delete(clientId);
+      }
+      const items = (await this.list()).filter((i) => i.client_id !== clientId);
+      await this.saveItems(items);
+    });
   }
 
   wipeInMemoryPayloads(): void {
