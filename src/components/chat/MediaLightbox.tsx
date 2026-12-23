@@ -255,7 +255,22 @@ export function MediaLightbox({
     }
   };
 
-  const finishPointerDrag = (e: React.PointerEvent<HTMLImageElement>) => {
+  const handleTouchDoubleTap = (clientX: number, clientY: number) => {
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && now - last.time <= 300 && Math.hypot(clientX - last.x, clientY - last.y) < 32) {
+      lastTapRef.current = null;
+      setZoom((z) => {
+        const next = toggleDoubleClickZoom(z);
+        if (next <= MIN_LIGHTBOX_ZOOM) setPan(ZERO_PAN);
+        return next;
+      });
+    } else {
+      lastTapRef.current = { time: now, x: clientX, y: clientY };
+    }
+  };
+
+  const finishPointerDrag = (e: React.PointerEvent<HTMLImageElement>, cancelled = false) => {
     if (e.pointerType === "touch") {
       touchPointersRef.current.delete(e.pointerId);
       if (touchPointersRef.current.size < 2) {
@@ -266,28 +281,31 @@ export function MediaLightbox({
         const dx = e.clientX - swipe.startX;
         const dy = e.clientY - swipe.startY;
         swipeDismissRef.current = null;
-        if (shouldDismissLightboxSwipe(dx, dy, zoom)) {
-          onSelectMessageId(null);
-          return;
-        }
-        if (Math.hypot(dx, dy) < 12 && !isLightboxBlurred) {
-          const now = Date.now();
-          const last = lastTapRef.current;
-          if (last && now - last.time <= 300 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 32) {
-            lastTapRef.current = null;
-            setZoom((z) => {
-              const next = toggleDoubleClickZoom(z);
-              if (next <= MIN_LIGHTBOX_ZOOM) setPan(ZERO_PAN);
-              return next;
-            });
-          } else {
-            lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+        if (!cancelled) {
+          if (shouldDismissLightboxSwipe(dx, dy, zoom)) {
+            onSelectMessageId(null);
+            return;
+          }
+          if (Math.hypot(dx, dy) < 12 && !isLightboxBlurred) {
+            handleTouchDoubleTap(e.clientX, e.clientY);
           }
         }
       }
     }
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag || drag.pointerId !== e.pointerId) {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      return;
+    }
+    if (e.pointerType === "touch" && !cancelled && !drag.moved && !isLightboxBlurred) {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.hypot(dx, dy) < 12) {
+        handleTouchDoubleTap(e.clientX, e.clientY);
+      }
+    }
     if (drag.moved) {
       backdropGuardRef.current.arm();
     }
@@ -523,8 +541,8 @@ export function MediaLightbox({
                   )
                 );
               }}
-              onPointerUp={finishPointerDrag}
-              onPointerCancel={finishPointerDrag}
+              onPointerUp={(e) => finishPointerDrag(e, false)}
+              onPointerCancel={(e) => finishPointerDrag(e, true)}
               onDoubleClick={(e) => {
                 if (isLightboxBlurred) return;
                 e.stopPropagation();
