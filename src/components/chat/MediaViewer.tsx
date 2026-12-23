@@ -42,7 +42,12 @@ export function MediaViewer({
   const [actionError, setActionError] = useState<string | null>(null);
   const [spoilerRevealed, setSpoilerRevealed] = useState(false);
   const [prevSpoilerResetVersion, setPrevSpoilerResetVersion] = useState(spoilerResetVersion);
+  const [videoError, setVideoError] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    setVideoError(false);
+  }, [attachment.media_url]);
 
   if (prevSpoilerResetVersion !== spoilerResetVersion) {
     setPrevSpoilerResetVersion(spoilerResetVersion);
@@ -287,15 +292,34 @@ export function MediaViewer({
           className={`relative group overflow-hidden ${mediaBoxClass}`}
           style={mediaBoxStyle}
         >
-          <video
-            ref={videoRef}
-            src={attachment.media_url ?? undefined}
-            controls={!isSpoilerBlurred}
-            preload="metadata"
-            className={`w-full h-full object-contain bg-black transition-[filter,transform] duration-150 ${
-              isSpoilerBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
-            }`}
-          />
+          {videoError && !isSpoilerBlurred ? (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black/80 px-4 py-6 text-center text-white">
+              <button
+                type="button"
+                onClick={(e) => void handleDownload(e)}
+                disabled={downloading}
+                className="ui-focus-ring motion-safe:active:scale-[0.97] inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-60 text-xs font-medium transition-all"
+              >
+                {downloading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>Video codec unavailable on this device — Download to play</span>
+              </button>
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              src={attachment.media_url ?? undefined}
+              controls={!isSpoilerBlurred}
+              preload="metadata"
+              onError={() => setVideoError(true)}
+              className={`w-full h-full object-contain bg-black transition-[filter,transform] duration-150 ${
+                isSpoilerBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
+              }`}
+            />
+          )}
           {isSpoilerBlurred ? (
             <button
               type="button"

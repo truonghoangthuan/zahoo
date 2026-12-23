@@ -287,7 +287,7 @@ pub(crate) fn detect_pasted_image_mime(bytes: &[u8]) -> Option<&'static str> {
 pub fn classify_attachment_kind(mime: &str) -> AttachmentKind {
     match mime {
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" => AttachmentKind::Image,
-        "video/mp4" | "video/webm" => AttachmentKind::Video,
+        "video/mp4" | "video/webm" | "video/quicktime" => AttachmentKind::Video,
         _ => AttachmentKind::File,
     }
 }
@@ -334,6 +334,7 @@ pub fn detect_attachment_mime(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
+        "mov" => "video/quicktime",
         "pdf" => "application/pdf",
         "zip" => "application/zip",
         "gz" => "application/gzip",
@@ -724,7 +725,9 @@ pub async fn attachment_stage_preview_core(
                         effective_kind = AttachmentKind::File;
                     }
                 }
-            } else if kind == AttachmentKind::Video && effective_mime == "video/mp4" {
+            } else if kind == AttachmentKind::Video
+                && matches!(effective_mime.as_str(), "video/mp4" | "video/quicktime")
+            {
                 if let Some((w, h)) = extract_mp4_dimensions(path) {
                     width = Some(w);
                     height = Some(h);

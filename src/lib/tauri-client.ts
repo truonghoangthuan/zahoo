@@ -727,7 +727,7 @@ export const tauriClient = {
         },
         {
           name: "Media",
-          extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov"],
         },
         {
           name: "Documents & Archives",

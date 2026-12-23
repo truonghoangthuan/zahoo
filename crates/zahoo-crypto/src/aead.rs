@@ -45,7 +45,13 @@ pub enum DecryptionStatus {
 pub fn is_inline_media_mime(mime: &str) -> bool {
     matches!(
         mime,
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "video/mp4" | "video/webm"
+        "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/gif"
+            | "video/mp4"
+            | "video/webm"
+            | "video/quicktime"
     )
 }
 
@@ -693,7 +699,7 @@ fn validate_reaction_emojis(emojis: &[String]) -> bool {
     }
     let mut seen = std::collections::HashSet::with_capacity(emojis.len());
     for emoji in emojis {
-        if !crate::crypto::emoji_catalog::is_valid_reaction_emoji(emoji.as_str()) {
+        if !crate::emoji_catalog::is_valid_reaction_emoji(emoji.as_str()) {
             return false;
         }
         if !seen.insert(emoji.as_str()) {
