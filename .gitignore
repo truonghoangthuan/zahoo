@@ -1,6 +1,7 @@
 # Dependencies & build outputs
 node_modules/
 dist/
+dist-pwa/
 build/
 target/
 *.rs.bk
