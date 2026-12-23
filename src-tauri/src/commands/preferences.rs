@@ -373,7 +373,12 @@ pub async fn preferences_update_extended_core(
                 save_preferences_to_path(&state.preferences_path, &prefs)
                     .map_err(|_| AppError::new("IO_ERROR", "Failed to persist desktop preferences"))?;
             }
-            for cid in sess.conversation_alert_modes.keys().chain(parsed_modes.keys()) {
+            for cid in sess
+                .conversation_alert_modes
+                .keys()
+                .chain(sess.muted_conversation_ids.iter())
+                .chain(parsed_modes.keys())
+            {
                 let prev = sess
                     .conversation_alert_modes
                     .get(cid)

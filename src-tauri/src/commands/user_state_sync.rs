@@ -464,6 +464,31 @@ pub(crate) fn record_privacy_prefs(cur: &mut DpapiProtectedSession, prefs: &Desk
     };
 }
 
+pub(crate) fn record_local_read_watermark(
+    cur: &mut DpapiProtectedSession,
+    conversation_id: Uuid,
+    watermark: LocalReadWatermark,
+) {
+    let now = Utc::now();
+    let snap = ensure_snapshot_mut(cur);
+    let ts = next_monotonic_ts(
+        snap.local_read_watermarks
+            .get(&conversation_id)
+            .map(|e| e.updated_at),
+        now,
+    );
+    snap.local_read_watermarks.insert(
+        conversation_id,
+        LwwEntry {
+            value: Some(SyncedReadWatermark {
+                created_at: watermark.created_at,
+                message_id: watermark.message_id,
+            }),
+            updated_at: ts,
+        },
+    );
+}
+
 fn envelope_from_row(row: &UserEncryptedStateRow) -> Result<EncryptedUserStateEnvelope, AppError> {
     let nonce: [u8; 12] = row
         .nonce
@@ -641,124 +666,158 @@ pub async fn sync_user_state_now(
         sess.x25519_private_key,
         sess.ed25519_private_key,
     );
-    let local_version = sess.synced_state_version;
-    let initial_snapshot = sess.synced_state_snapshot.clone();
-    let local_state = build_local_state_for_sync(&sess);
+    let mut local_version = sess.synced_state_version;
+    let mut initial_snapshot = sess.synced_state_snapshot.clone();
+    let mut local_state = build_local_state_for_sync(&sess);
 
     let remote_row = state
         .supabase
         .fetch_user_encrypted_state(&sess.supabase_access_token, user_id)
         .await?;
 
-    let (mut expected_version, mut merged, remote_matches_merged) = match remote_row {
-        None => {
-            if local_version > 0 {
-                return Err(AppError::new(
-                    "SYNC_VERSION_ROLLBACK",
-                    "SYNC_VERSION_ROLLBACK: remote user state row is missing.",
-                ));
-            }
-            (0u64, local_state.clone(), local_state == SyncedUserStateV1::default())
-        }
-        Some(ref row) => {
-            let remote_state = decrypt_remote_row_checked(user_id, local_version, row, &keys)?;
-            let merged = merge_synced_user_state(&local_state, &remote_state);
-            let same_as_remote = merged == remote_state;
-            (row.version, merged, same_as_remote)
-        }
-    };
-
-    let mut final_version = expected_version;
-    if !remote_matches_merged {
-        let mut applied = false;
-        for _attempt in 0..=MAX_CAS_RETRIES {
-            let target_version = expected_version
-                .checked_add(1)
-                .ok_or_else(|| AppError::new("CRYPTO_ERROR", "Sync version overflow."))?;
-            let env = encrypt_and_sign_user_state(user_id, target_version, &merged, &keys)
-                .map_err(|_| AppError::new("CRYPTO_ERROR", "Failed to encrypt synced user state."))?;
-            let res = state
-                .supabase
-                .upsert_user_encrypted_state(
-                    &sess.supabase_access_token,
-                    user_id,
-                    expected_version,
-                    &env,
-                )
-                .await?;
-            if res.applied {
-                if res.version != target_version {
+    let (mut expected_version, mut merged, mut remote_matches_merged, remote_baseline) =
+        match remote_row {
+            None => {
+                if local_version > 0 {
                     return Err(AppError::new(
                         "SYNC_VERSION_ROLLBACK",
-                        "SYNC_VERSION_ROLLBACK: server returned unexpected state version.",
+                        "SYNC_VERSION_ROLLBACK: remote user state row is missing.",
                     ));
                 }
-                final_version = res.version;
-                applied = true;
-                break;
+                let default_state = SyncedUserStateV1::default();
+                let same = local_state == default_state;
+                (0u64, local_state.clone(), same, default_state)
             }
-            let Some(winning_row) = res.row else {
-                return Err(AppError::new(
-                    "SYNC_VERSION_ROLLBACK",
-                    "SYNC_VERSION_ROLLBACK: remote user state row disappeared during CAS.",
-                ));
-            };
-            let winning_state = decrypt_remote_row_checked(
-                user_id,
-                local_version.max(expected_version),
-                &winning_row,
-                &keys,
-            )?;
-            merged = merge_synced_user_state(&local_state, &winning_state);
-            expected_version = winning_row.version;
-            if merged == winning_state {
-                final_version = winning_row.version;
-                applied = true;
-                break;
+            Some(ref row) => {
+                let remote_state = decrypt_remote_row_checked(user_id, local_version, row, &keys)?;
+                let merged = merge_synced_user_state(&local_state, &remote_state);
+                let same_as_remote = merged == remote_state;
+                (row.version, merged, same_as_remote, remote_state)
             }
-        }
-        if !applied {
-            return Err(AppError::new(
-                "CONFLICT",
-                "Failed to sync user state after concurrent updates.",
-            ));
-        }
-    }
+        };
 
-    let merged_for_session = merged.clone();
-    let committed_state = std::sync::Arc::new(std::sync::Mutex::new(merged.clone()));
-    let committed_state_ref = std::sync::Arc::clone(&committed_state);
-    let local_changed_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let local_changed_ref = std::sync::Arc::clone(&local_changed_in_flight);
-    let changed_flags = std::sync::Arc::new(std::sync::Mutex::new((false, false)));
-    let changed_flags_ref = std::sync::Arc::clone(&changed_flags);
-    let updated_sess = state
-        .mutate_session_for_user(user_id, move |cur| {
-            let final_merged = if cur.synced_state_snapshot != initial_snapshot {
-                local_changed_ref.store(true, std::sync::atomic::Ordering::SeqCst);
-                match cur.synced_state_snapshot.as_ref() {
-                    Some(latest_local) => merge_synced_user_state(&merged_for_session, latest_local),
-                    None => merged_for_session.clone(),
+    let mut final_version = expected_version;
+    let mut pass = 0usize;
+    let mut final_merged;
+    let mut updated_sess;
+    let mut nicknames_changed_any = false;
+    let mut emoji_changed_any = false;
+
+    loop {
+        if !remote_matches_merged {
+            let mut applied = false;
+            for _attempt in 0..=MAX_CAS_RETRIES {
+                let target_version = expected_version
+                    .checked_add(1)
+                    .ok_or_else(|| AppError::new("CRYPTO_ERROR", "Sync version overflow."))?;
+                let env = encrypt_and_sign_user_state(user_id, target_version, &merged, &keys)
+                    .map_err(|_| {
+                        AppError::new("CRYPTO_ERROR", "Failed to encrypt synced user state.")
+                    })?;
+                let res = state
+                    .supabase
+                    .upsert_user_encrypted_state(
+                        &sess.supabase_access_token,
+                        user_id,
+                        expected_version,
+                        &env,
+                    )
+                    .await?;
+                if res.applied {
+                    if res.version != target_version {
+                        return Err(AppError::new(
+                            "SYNC_VERSION_ROLLBACK",
+                            "SYNC_VERSION_ROLLBACK: server returned unexpected state version.",
+                        ));
+                    }
+                    final_version = res.version;
+                    applied = true;
+                    break;
                 }
-            } else {
-                merged_for_session.clone()
-            };
-            let flags = apply_merged_state_to_session(cur, &final_merged, final_version);
-            *changed_flags_ref.lock().expect("flags lock") = flags;
-            *committed_state_ref.lock().expect("committed_state lock") = final_merged;
-        })
-        .await?;
+                let Some(winning_row) = res.row else {
+                    return Err(AppError::new(
+                        "SYNC_VERSION_ROLLBACK",
+                        "SYNC_VERSION_ROLLBACK: remote user state row disappeared during CAS.",
+                    ));
+                };
+                let winning_state = decrypt_remote_row_checked(
+                    user_id,
+                    local_version.max(expected_version),
+                    &winning_row,
+                    &keys,
+                )?;
+                merged = merge_synced_user_state(&local_state, &winning_state);
+                expected_version = winning_row.version;
+                if merged == winning_state {
+                    final_version = winning_row.version;
+                    applied = true;
+                    break;
+                }
+            }
+            if !applied {
+                return Err(AppError::new(
+                    "CONFLICT",
+                    "Failed to sync user state after concurrent updates.",
+                ));
+            }
+        }
 
-    let final_merged = committed_state.lock().expect("committed_state lock").clone();
-    if local_changed_in_flight.load(std::sync::atomic::Ordering::SeqCst) {
-        tracing::debug!(
-            user_id = %user_id,
-            "Re-merged in-flight local mutations during user-state sync commit"
-        );
+        let merged_for_session = merged.clone();
+        let snapshot_for_compare = initial_snapshot.clone();
+        let committed_state = std::sync::Arc::new(std::sync::Mutex::new(merged.clone()));
+        let committed_state_ref = std::sync::Arc::clone(&committed_state);
+        let local_changed_in_flight =
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let local_changed_ref = std::sync::Arc::clone(&local_changed_in_flight);
+        let changed_flags = std::sync::Arc::new(std::sync::Mutex::new((false, false)));
+        let changed_flags_ref = std::sync::Arc::clone(&changed_flags);
+        updated_sess = state
+            .mutate_session_for_user(user_id, move |cur| {
+                let committed = if cur.synced_state_snapshot != snapshot_for_compare {
+                    local_changed_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                    match cur.synced_state_snapshot.as_ref() {
+                        Some(latest_local) => {
+                            merge_synced_user_state(&merged_for_session, latest_local)
+                        }
+                        None => merged_for_session.clone(),
+                    }
+                } else {
+                    merged_for_session.clone()
+                };
+                let flags = apply_merged_state_to_session(cur, &committed, final_version);
+                *changed_flags_ref.lock().expect("flags lock") = flags;
+                *committed_state_ref.lock().expect("committed_state lock") = committed;
+            })
+            .await?;
+
+        let (nc, ec) = *changed_flags.lock().expect("flags lock");
+        nicknames_changed_any |= nc;
+        emoji_changed_any |= ec;
+        final_merged = committed_state.lock().expect("committed_state lock").clone();
+
+        if local_changed_in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            tracing::debug!(
+                user_id = %user_id,
+                pass,
+                "Re-merged in-flight local mutations during user-state sync commit"
+            );
+            if pass == 0 && final_merged != merged && updated_sess.is_some() {
+                pass += 1;
+                local_version = final_version;
+                expected_version = final_version;
+                local_state = final_merged.clone();
+                merged = final_merged.clone();
+                initial_snapshot = Some(final_merged.clone());
+                remote_matches_merged = false;
+                continue;
+            }
+        }
+        break;
     }
 
     if let Some(ref s) = updated_sess {
-        let (nicknames_changed, emoji_changed) = *changed_flags.lock().expect("flags lock");
+        let nicknames_changed = nicknames_changed_any;
+        let emoji_changed = emoji_changed_any;
         if nicknames_changed || emoji_changed {
             let session_path = state.session_path.clone();
             let file_lock = std::sync::Arc::clone(&state.session_file_lock);
@@ -785,27 +844,73 @@ pub async fn sync_user_state_now(
             .await;
         }
 
-        let _file_guard = state
-            .preferences_file_lock
-            .lock()
-            .expect("preferences file lock");
-        let mut prefs = state.preferences.lock().expect("preferences mutex");
-        prefs
-            .conversation_alert_modes_by_user
-            .insert(user_id, s.conversation_alert_modes.clone());
-        prefs
-            .archived_conversations_by_user
-            .insert(user_id, s.archived_conversation_ids.clone());
-        prefs
-            .timed_mutes_by_user
-            .insert(user_id, s.timed_mutes.clone());
-        if let Some(ref privacy) = final_merged.privacy_prefs.value {
-            prefs.send_read_receipts = privacy.send_read_receipts;
-            prefs.show_typing_indicators = privacy.show_typing_indicators;
-            prefs.generate_link_previews = privacy.generate_link_previews;
-            prefs.share_last_active = privacy.share_last_active;
+        {
+            let _file_guard = state
+                .preferences_file_lock
+                .lock()
+                .expect("preferences file lock");
+            let mut prefs = state.preferences.lock().expect("preferences mutex");
+            prefs
+                .conversation_alert_modes_by_user
+                .insert(user_id, s.conversation_alert_modes.clone());
+            prefs
+                .archived_conversations_by_user
+                .insert(user_id, s.archived_conversation_ids.clone());
+            prefs
+                .timed_mutes_by_user
+                .insert(user_id, s.timed_mutes.clone());
+            if let Some(ref privacy) = final_merged.privacy_prefs.value {
+                prefs.send_read_receipts = privacy.send_read_receipts;
+                prefs.show_typing_indicators = privacy.show_typing_indicators;
+                prefs.generate_link_previews = privacy.generate_link_previews;
+                prefs.share_last_active = privacy.share_last_active;
+            }
+            let _ = save_preferences_to_path(&state.preferences_path, &prefs);
         }
-        let _ = save_preferences_to_path(&state.preferences_path, &prefs);
+
+        if !s.is_locked {
+            let mut push_mute_cids = std::collections::BTreeSet::new();
+            for cid in final_merged
+                .conversation_alert_modes
+                .keys()
+                .chain(remote_baseline.conversation_alert_modes.keys())
+            {
+                let prev_val = remote_baseline
+                    .conversation_alert_modes
+                    .get(cid)
+                    .and_then(|e| e.value.as_deref())
+                    .unwrap_or("all");
+                let next_val = final_merged
+                    .conversation_alert_modes
+                    .get(cid)
+                    .and_then(|e| e.value.as_deref())
+                    .unwrap_or("all");
+                if prev_val != next_val {
+                    push_mute_cids.insert(*cid);
+                }
+            }
+            for cid in final_merged
+                .timed_mutes
+                .keys()
+                .chain(remote_baseline.timed_mutes.keys())
+            {
+                let prev_val = remote_baseline
+                    .timed_mutes
+                    .get(cid)
+                    .and_then(|e| e.value.as_ref());
+                let next_val = final_merged
+                    .timed_mutes
+                    .get(cid)
+                    .and_then(|e| e.value.as_ref());
+                if prev_val != next_val {
+                    push_mute_cids.insert(*cid);
+                }
+            }
+            for cid in push_mute_cids {
+                project_conversation_push_mute(state, user_id, cid).await;
+            }
+            project_push_dnd(state, user_id, s.my_availability, s.my_status_expires_at).await;
+        }
     }
 
     Ok(final_merged)

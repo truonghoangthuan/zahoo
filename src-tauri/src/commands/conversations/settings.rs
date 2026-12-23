@@ -142,7 +142,8 @@ pub async fn conversation_mark_all_read_core(state: &AppState) -> Result<u32, Ap
                         })
                         .unwrap_or(true);
                     if should_update {
-                        cur.local_read_watermarks.insert(cid, wm);
+                        cur.local_read_watermarks.insert(cid, wm.clone());
+                        super::super::user_state_sync::record_local_read_watermark(cur, cid, wm);
                         changed = true;
                     }
                 }

@@ -767,10 +767,17 @@ async fn in_flight_local_mutation_is_preserved_across_sync_commit() {
         Some("InFlightLocalEdit")
     );
 
-    // Subsequent sync pushes the preserved in-flight edit to Device B.
-    sync_user_state_now(&sync_task_state, uid)
-        .await
-        .expect("follow-up push");
+    // In-flight local edit must already be pushed to remote (version 2) without a second sync call.
+    let remote_version = fx
+        .supabase
+        .local_store
+        .lock()
+        .expect("store lock")
+        .user_encrypted_states
+        .get(&uid)
+        .expect("remote row exists")
+        .version;
+    assert_eq!(remote_version, 2, "in-flight edit must be pushed immediately");
     sync_user_state_now(&fx.device_b, uid)
         .await
         .expect("device B pull");
@@ -1085,4 +1092,321 @@ async fn rpc_applied_true_with_mismatched_version_fails_closed() {
     );
 
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn locked_session_zeroizes_synced_state_snapshot_and_restores_on_unlock() {
+    use private_talk_lib::commands::auth::{
+        auth_lock_session_core, auth_restore_session_state_core, auth_unlock_session_core,
+        seal_session_keys_immediately,
+    };
+    use private_talk_lib::crypto::kdf::derive_key_wrapping_key;
+    use private_talk_lib::crypto::keys::wrap_private_key_bundle;
+    use private_talk_lib::platform::dpapi::load_session_from_path;
+
+    let fx = setup_two_device_fixture("lock snapshot");
+    let password = "CorrectHorseBatteryStaple!42";
+    let salt = [0x19u8; 16];
+    let wk = derive_key_wrapping_key(password, &salt).expect("derive wk");
+    let wrapped = wrap_private_key_bundle(&fx.keys, &wk).expect("wrap keys");
+
+    // Seed session with wrapped keys, synced_state_version = 3, and unsynced nickname/snapshot.
+    {
+        let mut guard = fx.device_a.session.lock().expect("sess lock");
+        let cur = guard.as_mut().expect("active session");
+        cur.wrapped_priv_keys = Some(wrapped);
+        cur.kdf_salt = Some(salt.to_vec());
+        cur.synced_state_version = 3;
+        save_session_to_path(&fx.device_a.session_path, cur).expect("save seeded session");
+    }
+    contact_nickname_set_core(
+        &fx.device_a,
+        &fx.peer_id.to_string(),
+        Some("UnsyncedSecretAlias".to_string()),
+    )
+    .await
+    .expect("set unsynced nickname");
+
+    // 1. Normal lock: disk keeps snapshot, RAM clears snapshot while preserving version.
+    auth_lock_session_core(&fx.device_a)
+        .await
+        .expect("lock session");
+    {
+        let guard = fx.device_a.session.lock().expect("sess lock");
+        let locked = guard.as_ref().expect("locked session");
+        assert!(locked.is_locked);
+        assert!(locked.synced_state_snapshot.is_none());
+        assert_eq!(locked.synced_state_version, 3);
+        assert!(locked.contact_nicknames.is_empty());
+        assert!(locked.quick_send_emojis.is_empty());
+        assert!(locked.quick_reaction_emojis.is_empty());
+        assert!(locked.phone_drop_pairing.is_none());
+    }
+    let disk_after_lock = load_session_from_path(&fx.device_a.session_path)
+        .expect("load disk")
+        .expect("session on disk");
+    assert!(disk_after_lock.synced_state_snapshot.is_some());
+
+    // 2. Locked restore: RAM must keep synced_state_snapshot = None and version = 3.
+    use private_talk_lib::commands::dto::SessionRestoreStatus;
+    let restored_dto = auth_restore_session_state_core(&fx.device_a)
+        .await
+        .expect("restore locked session");
+    assert_eq!(restored_dto.status, SessionRestoreStatus::Locked);
+    {
+        let guard = fx.device_a.session.lock().expect("sess lock");
+        let locked = guard.as_ref().expect("locked session");
+        assert!(locked.synced_state_snapshot.is_none());
+        assert_eq!(locked.synced_state_version, 3);
+    }
+
+    // 3. Unlock rehydrates synced_state_snapshot (and unsynced offline edit) from DPAPI disk.
+    let unlocked_dto = auth_unlock_session_core(&fx.device_a, password)
+        .await
+        .expect("unlock session");
+    assert_eq!(unlocked_dto.status, SessionRestoreStatus::Unlocked);
+    {
+        let guard = fx.device_a.session.lock().expect("sess lock");
+        let unlocked = guard.as_ref().expect("unlocked session");
+        assert_eq!(unlocked.synced_state_version, 3);
+        let snap = unlocked
+            .synced_state_snapshot
+            .as_ref()
+            .expect("snapshot rehydrated on unlock");
+        assert_eq!(
+            snap.contact_nicknames
+                .get(&fx.peer_id)
+                .and_then(|e| e.value.as_deref()),
+            Some("UnsyncedSecretAlias")
+        );
+    }
+
+    // 4. Synchronous seal followed by auth_lock_session_core clears RAM without wiping disk snapshot.
+    assert!(seal_session_keys_immediately(&fx.device_a));
+    {
+        let guard = fx.device_a.session.lock().expect("sess lock");
+        let sealed = guard.as_ref().expect("sealed session");
+        assert!(sealed.is_locked);
+        assert!(sealed.synced_state_snapshot.is_none());
+        assert_eq!(sealed.synced_state_version, 3);
+    }
+    auth_lock_session_core(&fx.device_a)
+        .await
+        .expect("persist after seal");
+    let disk_after_seal_lock = load_session_from_path(&fx.device_a.session_path)
+        .expect("load disk after seal lock")
+        .expect("session on disk");
+    assert_eq!(
+        disk_after_seal_lock
+            .synced_state_snapshot
+            .as_ref()
+            .and_then(|s| s.contact_nicknames.get(&fx.peer_id))
+            .and_then(|e| e.value.as_deref()),
+        Some("UnsyncedSecretAlias")
+    );
+}
+
+#[tokio::test]
+async fn local_read_watermarks_survive_sync_for_both_write_paths() {
+    use private_talk_lib::commands::conversations::conversation_mark_all_read_core;
+    use private_talk_lib::commands::messages::message_mark_seen_core;
+
+    let fx = setup_two_device_fixture("watermark");
+    fx.device_a
+        .preferences
+        .lock()
+        .expect("prefs lock")
+        .send_read_receipts = false;
+
+    // Path 1: message_mark_seen_core (delivery.rs)
+    message_mark_seen_core(&fx.device_a, &fx.conv_id.to_string(), &fx.msg_id.to_string())
+        .await
+        .expect("mark seen");
+    sync_user_state_now(&fx.device_a, fx.user_id)
+        .await
+        .expect("sync after mark seen");
+    assert_eq!(
+        fx.device_a
+            .active_session()
+            .expect("sess_a")
+            .local_read_watermarks
+            .get(&fx.conv_id)
+            .map(|w| w.message_id),
+        Some(fx.msg_id)
+    );
+
+    // Add a newer message in the same conversation and mark all read (settings.rs).
+    let msg_id_2 = Uuid::new_v4();
+    let newer_ts = Utc::now() + Duration::seconds(10);
+    {
+        let mut store = fx.supabase.local_store.lock().expect("store lock");
+        store.messages.push(MessageRow {
+            id: msg_id_2,
+            conversation_id: fx.conv_id,
+            sender_id: fx.peer_id,
+            epoch: 1,
+            nonce: None,
+            ciphertext: None,
+            signature: None,
+            media_object_path: None,
+            is_edited: false,
+            edited_at: None,
+            is_removed: false,
+            removed_at: None,
+            expires_at: None,
+            created_at: newer_ts,
+        });
+    }
+    conversation_mark_all_read_core(&fx.device_a)
+        .await
+        .expect("mark all read");
+    sync_user_state_now(&fx.device_a, fx.user_id)
+        .await
+        .expect("sync after mark all read");
+
+    assert_eq!(
+        fx.device_a
+            .active_session()
+            .expect("sess_a")
+            .local_read_watermarks
+            .get(&fx.conv_id)
+            .map(|w| w.message_id),
+        Some(msg_id_2)
+    );
+    sync_user_state_now(&fx.device_b, fx.user_id)
+        .await
+        .expect("device B sync watermarks");
+    assert_eq!(
+        fx.device_b
+            .active_session()
+            .expect("sess_b")
+            .local_read_watermarks
+            .get(&fx.conv_id)
+            .map(|w| w.message_id),
+        Some(msg_id_2)
+    );
+}
+
+#[tokio::test]
+async fn offline_mute_unmute_and_dnd_project_on_reconnect_sync() {
+    let fx = setup_two_device_fixture("offline mute");
+
+    // 1. Offline mute: local state mutated, push_muted_conversations row missing.
+    let mut modes = HashMap::new();
+    modes.insert(fx.conv_id.to_string(), ConversationAlertMode::Muted);
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            conversation_alert_modes: Some(modes),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("mute conv");
+    fx.supabase
+        .local_store
+        .lock()
+        .expect("store lock")
+        .push_muted_conversations
+        .clear();
+
+    // Also simulate offline DND state whose push_user_settings write failed.
+    {
+        let mut guard = fx.device_a.session.lock().expect("sess lock");
+        let cur = guard.as_mut().expect("active");
+        cur.my_availability = AvailabilityStatus::Dnd;
+        cur.my_status_expires_at = None;
+    }
+
+    sync_user_state_now(&fx.device_a, fx.user_id)
+        .await
+        .expect("reconnect sync pushes mute and dnd");
+    {
+        let store = fx.supabase.local_store.lock().expect("store lock");
+        assert!(store
+            .push_muted_conversations
+            .contains_key(&(fx.user_id, fx.conv_id)));
+        assert_eq!(
+            store
+                .push_user_settings
+                .get(&fx.user_id)
+                .and_then(|s| s.dnd_until),
+            Some(indefinite_dnd_until())
+        );
+    }
+
+    // 2. Offline unmute: local state switched back to All, stale remote row still present.
+    let mut modes = HashMap::new();
+    modes.insert(fx.conv_id.to_string(), ConversationAlertMode::All);
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            conversation_alert_modes: Some(modes),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("unmute conv");
+    // Re-insert stale row simulating failed DELETE while offline.
+    fx.supabase
+        .sync_push_muted_conversation("local-tok", fx.user_id, fx.conv_id, None, true)
+        .await
+        .expect("reinsert stale mute row");
+
+    // Simulate offline DND clear.
+    {
+        let mut guard = fx.device_a.session.lock().expect("sess lock");
+        let cur = guard.as_mut().expect("active");
+        cur.my_availability = AvailabilityStatus::Available;
+        cur.my_status_expires_at = None;
+    }
+
+    sync_user_state_now(&fx.device_a, fx.user_id)
+        .await
+        .expect("reconnect sync deletes mute and clears dnd");
+    {
+        let store = fx.supabase.local_store.lock().expect("store lock");
+        assert!(!store
+            .push_muted_conversations
+            .contains_key(&(fx.user_id, fx.conv_id)));
+        assert_eq!(
+            store
+                .push_user_settings
+                .get(&fx.user_id)
+                .and_then(|s| s.dnd_until),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_muted_conversation_id_unmute_deletes_push_muted_row() {
+    let fx = setup_two_device_fixture("legacy mute");
+
+    // Legacy state: conversation present ONLY in muted_conversation_ids, absent from conversation_alert_modes.
+    {
+        let mut guard = fx.device_a.session.lock().expect("sess lock");
+        let cur = guard.as_mut().expect("active");
+        cur.muted_conversation_ids = vec![fx.conv_id];
+        cur.conversation_alert_modes.clear();
+    }
+    fx.supabase
+        .sync_push_muted_conversation("local-tok", fx.user_id, fx.conv_id, None, true)
+        .await
+        .expect("seed push mute row");
+
+    preferences_update_extended_core(
+        &fx.device_a,
+        PreferencesUpdatePatch {
+            conversation_alert_modes: Some(HashMap::new()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("unmute legacy conversation via alert modes");
+
+    let store = fx.supabase.local_store.lock().expect("store lock");
+    assert!(!store
+        .push_muted_conversations
+        .contains_key(&(fx.user_id, fx.conv_id)));
 }

@@ -1052,7 +1052,8 @@ pub async fn message_mark_seen_core(
                         })
                         .unwrap_or(true);
                     if should_update {
-                        cur.local_read_watermarks.insert(cid, wm);
+                        cur.local_read_watermarks.insert(cid, wm.clone());
+                        super::super::user_state_sync::record_local_read_watermark(cur, cid, wm);
                     }
                     should_update
                 })

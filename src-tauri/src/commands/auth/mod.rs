@@ -652,22 +652,7 @@ async fn auth_restore_session_core_inner(
     }
 
     if restored.is_locked {
-        for val in restored.contact_nicknames.values_mut() {
-            use zeroize::Zeroize;
-            val.zeroize();
-        }
-        restored.contact_nicknames.clear();
-        for val in restored.quick_send_emojis.values_mut() {
-            use zeroize::Zeroize;
-            val.zeroize();
-        }
-        restored.quick_send_emojis.clear();
-        for item in &mut restored.quick_reaction_emojis {
-            use zeroize::Zeroize;
-            item.zeroize();
-        }
-        restored.quick_reaction_emojis.clear();
-        restored.phone_drop_pairing = None;
+        restored.zeroize_and_clear_locked_plaintext();
         let dto = locked_restore_dto(restored.username.clone(), restored.display_name.clone());
         *state.session.lock().expect("session mutex") = Some(restored);
         return Ok(dto);
@@ -1169,11 +1154,7 @@ pub fn seal_session_keys_immediately(state: &AppState) -> bool {
         key.zeroize();
     }
     cur.cached_epoch_keys.clear();
-    for val in cur.contact_nicknames.values_mut() {
-        val.zeroize();
-    }
-    cur.contact_nicknames.clear();
-    cur.phone_drop_pairing = None;
+    cur.zeroize_and_clear_locked_plaintext();
     cur.is_locked = true;
     true
 }
@@ -1188,7 +1169,7 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
     let (username, display_name) = tokio::task::spawn_blocking(move || {
         use zeroize::Zeroize;
         let _file_guard = file_lock.lock().expect("session file lock");
-        let snapshot = {
+        let mut snapshot = {
             let mut guard = session_arc.lock().expect("session mutex");
             let cur = guard
                 .as_mut()
@@ -1199,24 +1180,29 @@ pub async fn auth_lock_session_core(state: &AppState) -> Result<SessionRestoreDt
                 key.zeroize();
             }
             cur.cached_epoch_keys.clear();
-            for val in cur.contact_nicknames.values_mut() {
-                val.zeroize();
-            }
-            cur.contact_nicknames.clear();
-            for val in cur.quick_send_emojis.values_mut() {
-                val.zeroize();
-            }
-            cur.quick_send_emojis.clear();
-            for item in &mut cur.quick_reaction_emojis {
-                item.zeroize();
-            }
-            cur.quick_reaction_emojis.clear();
-            cur.phone_drop_pairing = None;
+            cur.zeroize_and_clear_locked_plaintext_keeping_snapshot();
             cur.is_locked = true;
             cur.clone()
         };
+        if snapshot.synced_state_snapshot.is_none() {
+            if let Ok(Some(mut disk)) = load_session_from_path(&session_path) {
+                if disk.user_id == snapshot.user_id
+                    && disk.synced_state_version == snapshot.synced_state_version
+                {
+                    snapshot.synced_state_snapshot = disk.synced_state_snapshot.take();
+                }
+            }
+        }
         save_session_to_path(&session_path, &snapshot)
             .map_err(|_| AppError::new("DPAPI_ERROR", "Failed to seal locked DPAPI session"))?;
+        {
+            let mut guard = session_arc.lock().expect("session mutex");
+            if let Some(cur) = guard.as_mut() {
+                if cur.user_id == snapshot.user_id && cur.is_locked {
+                    cur.zeroize_and_clear_synced_state_snapshot();
+                }
+            }
+        }
         Ok::<_, AppError>((snapshot.username.clone(), snapshot.display_name.clone()))
     })
     .await
@@ -1255,21 +1241,30 @@ pub async fn auth_unlock_session_core(
 
     let pw = password.to_string();
     let session_path_local = state.session_path.clone();
+    let file_lock = std::sync::Arc::clone(&state.session_file_lock);
     let uid = current.user_id;
-    let (keys, loaded_nicknames, loaded_emoji_prefs, loaded_phone_drop) = tokio::task::spawn_blocking(move || {
-        let wrapping_key = derive_key_wrapping_key(&pw, &salt)
-            .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
-        let keys = unwrap_private_key_bundle(&wrapped, &wrapping_key)
-            .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))?;
-        let nicks =
-            crate::platform::dpapi::load_contact_nicknames_resilient(&session_path_local, uid);
-        let ep = crate::platform::dpapi::load_emoji_prefs_resilient(&session_path_local, uid);
-        let pd =
-            crate::platform::dpapi::load_phone_drop_pairing_resilient(&session_path_local, uid);
-        Ok::<_, AppError>((keys, nicks, ep, pd))
-    })
-    .await
-    .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
+    let current_sync_version = current.synced_state_version;
+    let (keys, loaded_nicknames, loaded_emoji_prefs, loaded_phone_drop, loaded_snapshot) =
+        tokio::task::spawn_blocking(move || {
+            let wrapping_key = derive_key_wrapping_key(&pw, &salt)
+                .map_err(|_| AppError::new("CRYPTO_ERROR", "Key wrapping derivation failed"))?;
+            let keys = unwrap_private_key_bundle(&wrapped, &wrapping_key)
+                .map_err(|_| AppError::new("INVALID_CREDENTIALS", "Incorrect password."))?;
+            let _file_guard = file_lock.lock().expect("session file lock");
+            let nicks =
+                crate::platform::dpapi::load_contact_nicknames_resilient(&session_path_local, uid);
+            let ep = crate::platform::dpapi::load_emoji_prefs_resilient(&session_path_local, uid);
+            let pd =
+                crate::platform::dpapi::load_phone_drop_pairing_resilient(&session_path_local, uid);
+            let snap = load_session_from_path(&session_path_local)
+                .ok()
+                .flatten()
+                .filter(|s| s.user_id == uid && s.synced_state_version == current_sync_version)
+                .and_then(|mut s| s.synced_state_snapshot.take());
+            Ok::<_, AppError>((keys, nicks, ep, pd, snap))
+        })
+        .await
+        .map_err(|_| AppError::new("CRYPTO_ERROR", "Unlock KDF task failed"))??;
 
     let now = chrono::Utc::now();
     let updated = state
@@ -1286,6 +1281,9 @@ pub async fn auth_unlock_session_core(
                 cur.quick_reaction_emojis.clear();
             }
             cur.phone_drop_pairing = loaded_phone_drop;
+            if cur.synced_state_snapshot.is_none() {
+                cur.synced_state_snapshot = loaded_snapshot;
+            }
             for entry in &mut cur.outbox {
                 if entry.status == crate::platform::dpapi::OutboxStatus::Sending {
                     entry.status = crate::platform::dpapi::OutboxStatus::Queued;
