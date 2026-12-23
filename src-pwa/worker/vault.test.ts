@@ -250,4 +250,27 @@ describe("PwaVault", () => {
     expect(await countStore(idb, "wrapping_keys")).toBe(1);
     expect((await vault.loadSession())?.display_name).toBe("After Wipe");
   });
+
+  it("serializes concurrent saveSession and touchActivity without losing state or corrupting key", async () => {
+    const vault = await PwaVault.open({ idb });
+    const start = 1_700_000_000_000;
+
+    // Concurrent cold-start saveSession calls share one wrapping key
+    await Promise.all([
+      vault.saveSession(makeSampleSession({ display_name: "First", last_active_at_ms: start })),
+      vault.saveSession(makeSampleSession({ display_name: "Second", last_active_at_ms: start })),
+    ]);
+
+    // Queue a lock save and a touchActivity concurrently: touchActivity must preserve is_locked: true
+    await Promise.all([
+      vault.saveSession(makeSampleSession({ is_locked: true, last_active_at_ms: start })),
+      vault.touchActivity(start + 12_345),
+    ]);
+
+    const final = await vault.loadSession();
+    expect(final).not.toBeNull();
+    expect(final!.is_locked).toBe(true);
+    expect(final!.last_active_at_ms).toBe(start + 12_345);
+    expect(await countStore(idb, "wrapping_keys")).toBe(1);
+  });
 });

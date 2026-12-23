@@ -124,10 +124,20 @@ function isValidEnvelope(value: unknown): value is SealedEnvelope {
 export class PwaVault {
   private readonly db: IDBDatabase;
   private readonly crypto: Crypto;
+  private opQueue: Promise<void> = Promise.resolve();
 
   private constructor(db: IDBDatabase, crypto: Crypto) {
     this.db = db;
     this.crypto = crypto;
+  }
+
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.opQueue.then(fn, fn);
+    this.opQueue = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
   }
 
   static async open(opts?: { idb?: IDBFactory; crypto?: Crypto }): Promise<PwaVault> {
@@ -154,7 +164,7 @@ export class PwaVault {
     return key;
   }
 
-  async saveSession(record: VaultSessionRecord): Promise<void> {
+  private async saveSessionUnlocked(record: VaultSessionRecord): Promise<void> {
     const key = await this.getOrCreateWrappingKey();
     const iv = this.crypto.getRandomValues(new Uint8Array(IV_BYTE_LENGTH));
     const plaintext = new TextEncoder().encode(JSON.stringify(record));
@@ -171,7 +181,11 @@ export class PwaVault {
     await putValue(this.db, SEALED_RECORDS_STORE, SESSION_RECORD_ID, envelope);
   }
 
-  async loadSession(): Promise<VaultSessionRecord | null> {
+  saveSession(record: VaultSessionRecord): Promise<void> {
+    return this.runSerialized(() => this.saveSessionUnlocked(record));
+  }
+
+  private async loadSessionUnlocked(): Promise<VaultSessionRecord | null> {
     const raw = await getValue<unknown>(this.db, SEALED_RECORDS_STORE, SESSION_RECORD_ID);
     if (raw === undefined) return null;
     if (!isValidEnvelope(raw)) throw vaultCorrupted();
@@ -201,10 +215,16 @@ export class PwaVault {
     }
   }
 
-  async touchActivity(nowMs: number = Date.now()): Promise<void> {
-    const session = await this.loadSession();
-    if (!session) return;
-    await this.saveSession({ ...session, last_active_at_ms: nowMs });
+  loadSession(): Promise<VaultSessionRecord | null> {
+    return this.loadSessionUnlocked();
+  }
+
+  touchActivity(nowMs: number = Date.now()): Promise<void> {
+    return this.runSerialized(async () => {
+      const session = await this.loadSessionUnlocked();
+      if (!session) return;
+      await this.saveSessionUnlocked({ ...session, last_active_at_ms: nowMs });
+    });
   }
 
   shouldIdleLock(
@@ -216,7 +236,9 @@ export class PwaVault {
     return nowMs - record.last_active_at_ms >= record.idle_lock_minutes * 60_000;
   }
 
-  async wipeAll(): Promise<void> {
-    await clearStores(this.db, [SEALED_RECORDS_STORE, WRAPPING_KEYS_STORE]);
+  wipeAll(): Promise<void> {
+    return this.runSerialized(() =>
+      clearStores(this.db, [SEALED_RECORDS_STORE, WRAPPING_KEYS_STORE])
+    );
   }
 }
