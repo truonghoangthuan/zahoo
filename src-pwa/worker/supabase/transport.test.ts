@@ -473,4 +473,50 @@ describe("WorkerRealtimeManager", () => {
     expect(FakeWebSocket.instances).toHaveLength(2);
     manager.disconnect();
   });
+
+  it("cancels superseded openSocket() when reconnectNow() or disconnect() runs while tokenProvider is pending", async () => {
+    const selfId = "00000000-0000-0000-0000-000000000001";
+    const freshToken = makeJwt({ exp: Math.floor(Date.now() / 1000) + 600 });
+    const expiringToken = makeJwt({ exp: Math.floor(Date.now() / 1000) + 10 });
+    const resolvers: Array<(tok: string | null) => void> = [];
+
+    const manager = new WorkerRealtimeManager({
+      createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+    });
+    manager.connect(TEST_CONFIG, selfId, expiringToken, {
+      tokenProvider: () =>
+        new Promise<string | null>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+
+    // First openSocket() is awaiting tokenProvider()
+    expect(resolvers).toHaveLength(1);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    // Supersede it with reconnectNow()
+    manager.reconnectNow();
+    expect(resolvers).toHaveLength(2);
+
+    // Resolve the stale first attempt — must NOT open a socket
+    resolvers[0](freshToken);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+
+    // Resolve the current second attempt — opens exactly 1 socket
+    resolvers[1](freshToken);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // Now test disconnect() during pending refresh on reconnectNow()
+    manager.reconnectNow();
+    expect(resolvers).toHaveLength(3);
+    manager.disconnect();
+    resolvers[2](freshToken);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
 });

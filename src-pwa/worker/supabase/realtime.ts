@@ -166,6 +166,7 @@ export class WorkerRealtimeManager {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = INITIAL_BACKOFF_MS;
   private refSeq = 10;
+  private openSeq = 0;
   private stopped = true;
   private firstAttempt = true;
 
@@ -263,6 +264,7 @@ export class WorkerRealtimeManager {
 
   private async openSocket(): Promise<void> {
     if (this.stopped || !this.cfg || !this.localUserId) return;
+    const seq = ++this.openSeq;
     const userId = this.localUserId;
     const cfg = this.cfg;
 
@@ -273,13 +275,14 @@ export class WorkerRealtimeManager {
         jwtIsExpiring(this.currentToken, 60);
       if (shouldRefresh) {
         const fresh = await this.tokenProvider().catch(() => null);
+        if (this.stopped || seq !== this.openSeq) return;
         if (fresh) {
           this.currentToken = fresh;
         }
       }
     }
     this.firstAttempt = false;
-    if (this.stopped) return;
+    if (this.stopped || seq !== this.openSeq) return;
 
     const wsBase = cfg.url
       .replace(/^https:\/\//, "wss://")
@@ -509,6 +512,7 @@ export class WorkerRealtimeManager {
 
   reconnectNow(): void {
     if (this.stopped || !this.cfg || !this.localUserId) return;
+    this.openSeq++;
     this.clearTimers();
     this.closeCurrentSocket();
     this.backoffMs = INITIAL_BACKOFF_MS;
@@ -517,6 +521,7 @@ export class WorkerRealtimeManager {
 
   disconnect(): void {
     this.stopped = true;
+    this.openSeq++;
     this.clearTimers();
     this.closeCurrentSocket();
     this.currentToken = null;
@@ -526,6 +531,8 @@ export class WorkerRealtimeManager {
     this.lockedAway = false;
     this.presenceByUser.clear();
     this.presenceRefsByUser.clear();
+    this.peerShareLastActive.clear();
+    this.peerLastActive.clear();
     this.typingByConv.clear();
   }
 
