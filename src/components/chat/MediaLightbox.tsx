@@ -338,16 +338,24 @@ export function MediaLightbox({
           className="relative flex items-center justify-center max-w-full max-h-[82vh] overflow-hidden rounded-lg"
           onClick={(e) => e.stopPropagation()}
         >
-          <video
-            ref={lightboxVideoRef}
-            key={activeItem.messageId}
-            src={activeMediaSrc}
-            controls={!isLightboxBlurred}
-            preload="metadata"
-            className={`max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl ${
-              isLightboxBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
-            }`}
-          />
+          {resolvedActiveMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-[min(80vw,36rem)] h-[min(60vh,24rem)] rounded-lg bg-white/10 motion-safe:animate-pulse"
+            />
+          ) : (
+            <video
+              ref={lightboxVideoRef}
+              key={activeItem.messageId}
+              src={activeMediaSrc}
+              controls={!isLightboxBlurred}
+              preload="metadata"
+              className={`max-w-full max-h-[82vh] rounded-lg bg-black shadow-2xl ${
+                isLightboxBlurred ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none" : ""
+              }`}
+            />
+          )}
           {isLightboxBlurred ? (
             <button
               type="button"
@@ -386,79 +394,87 @@ export function MediaLightbox({
           className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isLightboxBlurred ? "overflow-hidden" : ""}`}
           onClick={(e) => e.stopPropagation()}
         >
-          <img
-            ref={imgRef}
-            key={activeItem.messageId}
-            src={activeMediaSrc}
-            alt={isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
-            decoding="async"
-            draggable={false}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => {
-              if (isLightboxBlurred || zoom <= MIN_LIGHTBOX_ZOOM || e.button !== 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              backdropGuardRef.current.clear();
-              e.currentTarget.setPointerCapture?.(e.pointerId);
-              dragRef.current = {
-                pointerId: e.pointerId,
-                startX: e.clientX,
-                startY: e.clientY,
-                originPan: pan,
-                moved: false,
-              };
-              setIsDragging(true);
-            }}
-            onPointerMove={(e) => {
-              const drag = dragRef.current;
-              if (!drag || drag.pointerId !== e.pointerId) return;
-              const dx = e.clientX - drag.startX;
-              const dy = e.clientY - drag.startY;
-              if (Math.hypot(dx, dy) > DRAG_PAN_THRESHOLD_PX) {
-                drag.moved = true;
+          {resolvedActiveMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-[min(80vw,36rem)] h-[min(60vh,24rem)] rounded-lg bg-white/10 motion-safe:animate-pulse"
+            />
+          ) : (
+            <img
+              ref={imgRef}
+              key={activeItem.messageId}
+              src={activeMediaSrc}
+              alt={isLightboxBlurred ? formatSpoilerMediaLabel(activeItem.mimeType) : activeItem.fileName}
+              decoding="async"
+              draggable={false}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => {
+                if (isLightboxBlurred || zoom <= MIN_LIGHTBOX_ZOOM || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                backdropGuardRef.current.clear();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                dragRef.current = {
+                  pointerId: e.pointerId,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  originPan: pan,
+                  moved: false,
+                };
+                setIsDragging(true);
+              }}
+              onPointerMove={(e) => {
+                const drag = dragRef.current;
+                if (!drag || drag.pointerId !== e.pointerId) return;
+                const dx = e.clientX - drag.startX;
+                const dy = e.clientY - drag.startY;
+                if (Math.hypot(dx, dy) > DRAG_PAN_THRESHOLD_PX) {
+                  drag.moved = true;
+                }
+                setPan(
+                  getClampedPan(
+                    { x: drag.originPan.x + dx, y: drag.originPan.y + dy },
+                    zoom
+                  )
+                );
+              }}
+              onPointerUp={finishPointerDrag}
+              onPointerCancel={finishPointerDrag}
+              onDoubleClick={(e) => {
+                if (isLightboxBlurred) return;
+                e.stopPropagation();
+                setZoom((z) => {
+                  const next = toggleDoubleClickZoom(z);
+                  if (next <= MIN_LIGHTBOX_ZOOM) setPan(ZERO_PAN);
+                  return next;
+                });
+              }}
+              style={
+                isLightboxBlurred
+                  ? undefined
+                  : { transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }
               }
-              setPan(
-                getClampedPan(
-                  { x: drag.originPan.x + dx, y: drag.originPan.y + dy },
-                  zoom
-                )
-              );
-            }}
-            onPointerUp={finishPointerDrag}
-            onPointerCancel={finishPointerDrag}
-            onDoubleClick={(e) => {
-              if (isLightboxBlurred) return;
-              e.stopPropagation();
-              setZoom((z) => {
-                const next = toggleDoubleClickZoom(z);
-                if (next <= MIN_LIGHTBOX_ZOOM) setPan(ZERO_PAN);
-                return next;
-              });
-            }}
-            style={
-              isLightboxBlurred
-                ? undefined
-                : { transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }
-            }
-            title={
-              isLightboxBlurred
-                ? undefined
-                : zoom > MIN_LIGHTBOX_ZOOM
-                ? "Drag to pan · Double-click to reset"
-                : "Double-click to zoom"
-            }
-            className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg select-none ${
-              isDragging ? "" : "transition-transform duration-150"
-            } ${
-              isLightboxBlurred
-                ? "blur-2xl scale-110 brightness-50 pointer-events-none"
-                : isDragging
-                ? "cursor-grabbing"
-                : zoom > MIN_LIGHTBOX_ZOOM
-                ? "cursor-grab"
-                : "cursor-zoom-in"
-            }`}
-          />
+              title={
+                isLightboxBlurred
+                  ? undefined
+                  : zoom > MIN_LIGHTBOX_ZOOM
+                  ? "Drag to pan · Double-click to reset"
+                  : "Double-click to zoom"
+              }
+              className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg select-none ${
+                isDragging ? "" : "transition-transform duration-150"
+              } ${
+                isLightboxBlurred
+                  ? "blur-2xl scale-110 brightness-50 pointer-events-none"
+                  : isDragging
+                  ? "cursor-grabbing"
+                  : zoom > MIN_LIGHTBOX_ZOOM
+                  ? "cursor-grab"
+                  : "cursor-zoom-in"
+              }`}
+            />
+          )}
           {isLightboxBlurred ? (
             <button
               type="button"

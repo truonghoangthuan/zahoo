@@ -189,25 +189,33 @@ export function MediaViewer({
         className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isSpoilerBlurred ? "overflow-hidden" : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <img
-          src={mediaSrc}
-          alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
-          decoding="async"
-          onDoubleClick={(e) => {
-            if (isSpoilerBlurred) return;
-            e.stopPropagation();
-            setZoom((z) => toggleDoubleClickZoom(z));
-          }}
-          style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
-          title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
-          className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
-            isSpoilerBlurred
-              ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
-              : zoom > MIN_LIGHTBOX_ZOOM
-              ? "cursor-zoom-out"
-              : "cursor-zoom-in"
-          }`}
-        />
+        {resolvedMedia.loading ? (
+          <div
+            role="status"
+            aria-label="Loading media"
+            className="w-[min(80vw,28rem)] h-[min(60vh,20rem)] rounded-lg bg-white/10 motion-safe:animate-pulse"
+          />
+        ) : (
+          <img
+            src={mediaSrc}
+            alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
+            decoding="async"
+            onDoubleClick={(e) => {
+              if (isSpoilerBlurred) return;
+              e.stopPropagation();
+              setZoom((z) => toggleDoubleClickZoom(z));
+            }}
+            style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
+            title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
+            className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
+              isSpoilerBlurred
+                ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                : zoom > MIN_LIGHTBOX_ZOOM
+                ? "cursor-zoom-out"
+                : "cursor-zoom-in"
+            }`}
+          />
+        )}
         {isSpoilerBlurred ? (
           <button
             type="button"
@@ -298,7 +306,13 @@ export function MediaViewer({
           className={`relative group overflow-hidden ${mediaBoxClass}`}
           style={mediaBoxStyle}
         >
-          {videoError && !isSpoilerBlurred ? (
+          {resolvedMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-full h-full bg-[var(--bg-hover)] motion-safe:animate-pulse"
+            />
+          ) : videoError && !isSpoilerBlurred ? (
             <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black/80 px-4 py-6 text-center text-white">
               <button
                 type="button"
@@ -326,7 +340,7 @@ export function MediaViewer({
               }`}
             />
           )}
-          {isSpoilerBlurred ? (
+          {resolvedMedia.loading ? null : isSpoilerBlurred ? (
             <button
               type="button"
               data-no-dblclick-reply="true"
@@ -379,7 +393,13 @@ export function MediaViewer({
           className={`relative overflow-hidden ${mediaBoxClass}`}
           style={mediaBoxStyle}
         >
-          {isSpoilerBlurred ? (
+          {resolvedMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-full h-full bg-[var(--bg-hover)] motion-safe:animate-pulse"
+            />
+          ) : isSpoilerBlurred ? (
             <>
               <img
                 src={mediaSrc}
