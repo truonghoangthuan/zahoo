@@ -274,6 +274,21 @@ export interface WasmCryptoModule {
     keys_json: string
   ): string;
   merge_synced_user_state(local_json: string, remote_json: string): string;
+  sign_poll_close(
+    conversation_id: string,
+    message_id: string,
+    closed_by: string,
+    epoch: number,
+    sender_ed25519_priv: Uint8Array
+  ): Uint8Array;
+  verify_poll_close(
+    conversation_id: string,
+    message_id: string,
+    closed_by: string,
+    epoch: number,
+    sender_ed25519_pub: Uint8Array,
+    signature: Uint8Array
+  ): boolean;
   compute_identity_fingerprint(x25519_pub: Uint8Array, ed25519_pub: Uint8Array): string;
 }
 
@@ -773,6 +788,44 @@ export function mergeSyncedUserState(
     JSON.stringify(remote)
   );
   return JSON.parse(json) as SyncedUserStateV1;
+}
+
+export function signPollClose(
+  conversationId: string,
+  messageId: string,
+  closedBy: string,
+  epoch: number,
+  senderEd25519Priv: Uint8Array
+): Uint8Array {
+  return requireWasm().sign_poll_close(
+    conversationId,
+    messageId,
+    closedBy,
+    epoch,
+    senderEd25519Priv
+  );
+}
+
+export function verifyPollClose(
+  conversationId: string,
+  messageId: string,
+  closedBy: string,
+  epoch: number,
+  senderEd25519Pub: Uint8Array,
+  signature: Uint8Array
+): boolean {
+  try {
+    return requireWasm().verify_poll_close(
+      conversationId,
+      messageId,
+      closedBy,
+      epoch,
+      senderEd25519Pub,
+      signature
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function computeIdentityFingerprint(

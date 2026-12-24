@@ -8,7 +8,7 @@ import {
   Smile,
   X,
 } from "lucide-react";
-import { extractErrorMessage, zahooClient } from "../../lib/client";
+import { extractErrorMessage, isPwaClient, zahooClient } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import type { EmojiCatalogEntry } from "../../lib/emoji-catalog";
 
@@ -424,6 +424,10 @@ export const MessageComposer = memo(function MessageComposer({
     ((query: string, recents: string[], limit: number) => EmojiCatalogEntry[]) | null
   >(null);
   const [copiedFailedSend, setCopiedFailedSend] = useState(false);
+  const [showPwaAttachMenu, setShowPwaAttachMenu] = useState(false);
+  const pwaMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const pwaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pwaAttachMenuRef = useRef<HTMLDivElement | null>(null);
   const failedCopyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -981,8 +985,28 @@ export const MessageComposer = memo(function MessageComposer({
   return (
     <div
       ref={composerRootRef}
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (isPwaClient && !isDragOver) {
+          setIsDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (isPwaClient && e.currentTarget === e.target) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!isPwaClient) return;
+        setIsDragOver(false);
+        const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+        void zahooClient
+          .stageBrowserFiles(files)
+          .then((handles) => stageFilePaths(handles))
+          .catch((err) => setError(`Failed to attach file: ${extractErrorMessage(err)}`));
+      }}
       className="relative px-3 sm:px-5 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/50"
     >
       <div className="w-full max-w-4xl mx-auto">
@@ -1124,7 +1148,7 @@ export const MessageComposer = memo(function MessageComposer({
             ref={moreActionsButtonRef}
             type="button"
             onClick={() => setShowMoreActions((v) => !v)}
-            className={`ui-icon-btn min-w-8 min-h-9 @md:hidden ${
+            className={`ui-icon-btn min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 @md:hidden ${
               showMoreActions
                 ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
                 : "hover:text-[var(--accent-text)]"
@@ -1175,7 +1199,7 @@ export const MessageComposer = memo(function MessageComposer({
             ref={emojiButtonRef}
             type="button"
             onClick={() => setShowEmojiPicker((v) => !v)}
-            className={`ui-icon-btn min-w-8 sm:min-w-9 min-h-9 ${
+            className={`ui-icon-btn min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 ${
               showEmojiPicker
                 ? "!text-[var(--accent-text)] bg-[var(--accent-primary)]/10"
                 : "hover:text-[var(--accent-text)]"
@@ -1220,21 +1244,91 @@ export const MessageComposer = memo(function MessageComposer({
           Aa
         </button>
 
-        <button
-          type="button"
-          onClick={() => void handlePickAttachment()}
-          className="ui-icon-btn shrink-0 min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
-          aria-label="Attach file (up to 50 MB)"
-          title="Attach file (up to 50 MB)"
-        >
-          <Paperclip className="w-4 h-4" />
-        </button>
+        {isPwaClient ? (
+          <div ref={pwaAttachMenuRef} className="relative shrink-0">
+            <input
+              ref={pwaMediaInputRef}
+              type="file"
+              accept="image/*,video/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = "";
+                if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+                void zahooClient
+                  .stageBrowserFiles(files)
+                  .then((handles) => stageFilePaths(handles))
+                  .catch((err) => setError(`Failed to attach media: ${extractErrorMessage(err)}`));
+              }}
+            />
+            <input
+              ref={pwaFileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = "";
+                if (files.length === 0 || !zahooClient.stageBrowserFiles) return;
+                void zahooClient
+                  .stageBrowserFiles(files)
+                  .then((handles) => stageFilePaths(handles))
+                  .catch((err) => setError(`Failed to attach file: ${extractErrorMessage(err)}`));
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPwaAttachMenu((v) => !v)}
+              className="ui-icon-btn shrink-0 min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 hover:text-[var(--accent-text)]"
+              aria-label="Attach file (up to 50 MB)"
+              aria-expanded={showPwaAttachMenu}
+              title="Attach file (up to 50 MB)"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+            {showPwaAttachMenu && (
+              <div className="absolute bottom-full left-0 mb-2 z-20 min-w-44 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-elevated)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPwaAttachMenu(false);
+                    pwaMediaInputRef.current?.click();
+                  }}
+                  className="ui-focus-ring-inset w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left"
+                >
+                  Photos &amp; Videos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPwaAttachMenu(false);
+                    pwaFileInputRef.current?.click();
+                  }}
+                  className="ui-focus-ring-inset w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left"
+                >
+                  Files
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handlePickAttachment()}
+            className="ui-icon-btn shrink-0 min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 hover:text-[var(--accent-text)]"
+            aria-label="Attach file (up to 50 MB)"
+            title="Attach file (up to 50 MB)"
+          >
+            <Paperclip className="w-4 h-4" />
+          </button>
+        )}
 
         {isGroup && onOpenPollCreator && (
           <button
             type="button"
             onClick={onOpenPollCreator}
-            className="ui-icon-btn shrink-0 hidden @md:inline-flex min-w-8 sm:min-w-9 min-h-9 hover:text-[var(--accent-text)]"
+            className="ui-icon-btn shrink-0 hidden @md:inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 hover:text-[var(--accent-text)]"
             aria-label="Create poll"
             title="Create group poll"
           >
@@ -1261,7 +1355,7 @@ export const MessageComposer = memo(function MessageComposer({
             onKeyDown={handleKeyDown}
             aria-label="Write an encrypted message"
             placeholder="Write an encrypted message..."
-            className="flex-1 min-w-0 min-h-9 px-2 py-1.5 text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden bg-transparent border-0 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            className="flex-1 min-w-0 min-h-9 px-2 py-1.5 text-base sm:text-sm leading-[1.5] max-h-[120px] resize-none overflow-y-hidden bg-transparent border-0 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
         </div>
 
@@ -1306,7 +1400,7 @@ export const MessageComposer = memo(function MessageComposer({
                 e.preventDefault();
                 setShowQuickSendCustomizer((v) => !v);
               }}
-              className="min-w-8 sm:min-w-9 min-h-9 p-1.5 sm:p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
+              className="min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 p-1.5 sm:p-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-control)] text-base leading-none hover:bg-[var(--bg-hover)] ui-focus-ring motion-safe:active:scale-[0.97] disabled:opacity-40 transition-all duration-150"
               aria-label={`Send quick ${quickSendEmoji} reaction`}
               title={
                 onChangeQuickSendEmoji
@@ -1320,7 +1414,7 @@ export const MessageComposer = memo(function MessageComposer({
         ) : (
           <button
             type="submit"
-            className="ui-btn-primary shrink-0 min-w-8 sm:min-w-9 min-h-9 !p-2 sm:!p-2.5"
+            className="ui-btn-primary shrink-0 min-h-11 min-w-11 sm:min-h-8 sm:min-w-8 !p-2 sm:!p-2.5"
             aria-label="Send encrypted message"
             title="Send encrypted message"
           >

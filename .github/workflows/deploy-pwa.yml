@@ -1,0 +1,186 @@
+name: Deploy Zahoo PWA
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - "src/**"
+      - "src-pwa/**"
+      - "crates/**"
+      - "src-tauri/**"
+      - "e2e/**"
+      - "public/theme-init.js"
+      - "vite.pwa.config.ts"
+      - "vitest.pwa.config.ts"
+      - "playwright.pwa.config.ts"
+      - "tsconfig.pwa.json"
+      - "scripts/verify-desktop-isolation.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/deploy-pwa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-pwa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify PWA & Workspace
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+            crates/zahoo-crypto-wasm/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run WASM crypto tests
+        run: npm run test:wasm
+
+      - name: Build desktop frontend and verify isolation
+        run: npm run build && npm run verify:desktop-isolation
+
+      - name: Run desktop unit tests
+        run: npm test
+
+      - name: Run PWA unit tests
+        run: npm run test:pwa
+
+      - name: Install Playwright Chromium and run PWA E2E tests
+        run: npx playwright install --with-deps chromium && npm run test:e2e:pwa
+
+  deploy:
+    name: Build & Deploy to Cloudflare Pages
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required repository variables
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_VAPID_PUBLIC_KEY: ${{ vars.VITE_VAPID_PUBLIC_KEY }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          missing=0
+          for var in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY VITE_VAPID_PUBLIC_KEY CLOUDFLARE_PAGES_PROJECT; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required repository variable: ${var}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+            crates/zahoo-crypto-wasm/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build production PWA bundle
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_VAPID_PUBLIC_KEY: ${{ vars.VITE_VAPID_PUBLIC_KEY }}
+        run: npm run build:pwa
+
+      - name: Verify pre-deploy security headers and Service Worker
+        run: |
+          if [ ! -f dist-pwa/_headers ]; then
+            echo "::error::dist-pwa/_headers is missing"
+            exit 1
+          fi
+          if [ ! -f dist-pwa/sw.js ]; then
+            echo "::error::dist-pwa/sw.js is missing"
+            exit 1
+          fi
+          if grep -q '__SUPABASE_HTTP_ORIGIN__' dist-pwa/_headers; then
+            echo "::error::dist-pwa/_headers still contains unexpanded __SUPABASE_HTTP_ORIGIN__"
+            exit 1
+          fi
+          if grep -q '__SUPABASE_WS_ORIGIN__' dist-pwa/_headers; then
+            echo "::error::dist-pwa/_headers still contains unexpanded __SUPABASE_WS_ORIGIN__"
+            exit 1
+          fi
+          if ! grep -q 'Content-Security-Policy:' dist-pwa/_headers; then
+            echo "::error::dist-pwa/_headers is missing Content-Security-Policy header"
+            exit 1
+          fi
+          if ! grep -q 'X-Frame-Options: DENY' dist-pwa/_headers; then
+            echo "::error::dist-pwa/_headers is missing X-Frame-Options: DENY header"
+            exit 1
+          fi
+          echo "Pre-deploy header and Service Worker checks passed."
+
+      - name: Deploy dist-pwa to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist-pwa --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT }}

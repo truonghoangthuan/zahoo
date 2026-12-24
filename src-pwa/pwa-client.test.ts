@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { validateAvatarPath } from "../src/lib/composer";
 import { sharedBrowserMediaCache } from "../src/lib/media-url";
 import { createPwaClient, type WorkerLike } from "./pwa-client";
 
@@ -150,7 +151,7 @@ describe("pwa-client.ts", () => {
     });
     const handles = await client.stageBrowserFiles!([file]);
     expect(handles).toHaveLength(1);
-    expect(handles[0]).toMatch(/^pwa-file:\/\/[0-9a-f-]+$/i);
+    expect(handles[0]).toMatch(/^pwa-file:\/\/[0-9a-f-]+\/photo\.png$/i);
 
     await client.messageSend("conv-1", "hi", handles[0]);
 
@@ -187,5 +188,132 @@ describe("pwa-client.ts", () => {
 
     const state = await client.pushGetState!();
     expect(state).toEqual({ permission: "ios_install_required", subscribed: false });
+  });
+
+  it("preserves filename/extension in pwa-file:// handles for validateAvatarPath and previews via data URL", async () => {
+    const { client } = createPwaClient({
+      createWorker: () => new MockWorker(),
+    });
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const avatarFile = new File([pngBytes], "avatar.png", { type: "image/png" });
+    const [handle] = await client.stageBrowserFiles!([avatarFile]);
+    expect(handle).toMatch(/^pwa-file:\/\/[^/]+\/avatar\.png$/);
+    expect(validateAvatarPath(handle)).toEqual({ ok: true });
+    expect(validateAvatarPath("pwa-file://1234/bad.exe").ok).toBe(false);
+
+    const previewUrl = await client.avatarPreviewFile(handle);
+    expect(previewUrl).toMatch(/^data:image\/png;base64,/);
+  });
+
+  it("messageSaveAttachment uses navigator.share when available and falls back to <a download>", async () => {
+    const mediaBytes = new Uint8Array([1, 2, 3, 4]);
+    const { client } = createPwaClient({
+      createWorker: () => {
+        const w = new MockWorker();
+        w.handler = (req) => {
+          if (req.method === "load_media_blob") {
+            return { bytes: mediaBytes, mimeType: "image/png" };
+          }
+          return null;
+        };
+        return w;
+      },
+    });
+
+    // Branch 1: navigator.share available when canShare({ files }) is true
+    const shareSpy = vi.fn().mockResolvedValue(undefined);
+    const canShareSpy = vi.fn().mockReturnValue(true);
+    const origShare = navigator.share;
+    const origCanShare = navigator.canShare;
+    Object.defineProperty(navigator, "share", { value: shareSpy, configurable: true });
+    Object.defineProperty(navigator, "canShare", { value: canShareSpy, configurable: true });
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = {
+      matchMedia: vi.fn().mockReturnValue({ matches: true }),
+      addEventListener: vi.fn(),
+    };
+    try {
+      const saved = await client.messageSaveAttachment("c1", "m1");
+      expect(saved).toBe(true);
+      expect(canShareSpy).toHaveBeenCalledTimes(1);
+      expect(shareSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(navigator, "share", { value: origShare, configurable: true });
+      Object.defineProperty(navigator, "canShare", { value: origCanShare, configurable: true });
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+
+    // Branch 2: fallback <a download> + immediate URL.revokeObjectURL
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:https://zahoo.pages.dev/dl-1");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.fn();
+    const removeSpy = vi.fn();
+    const appendSpy = vi.fn();
+    (globalThis as { document?: unknown }).document = {
+      createElement: vi.fn(() => ({
+        href: "",
+        download: "",
+        style: {},
+        click: clickSpy,
+        remove: removeSpy,
+      })),
+      body: { appendChild: appendSpy },
+      addEventListener: vi.fn(),
+      hidden: false,
+    };
+    Object.defineProperty(navigator, "canShare", { value: undefined, configurable: true });
+    try {
+      const saved = await client.messageSaveAttachment("c1", "m2");
+      expect(saved).toBe(true);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:https://zahoo.pages.dev/dl-1");
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      Object.defineProperty(navigator, "canShare", { value: origCanShare, configurable: true });
+      (globalThis as { document?: unknown }).document = origDocument;
+    }
+  });
+
+  it("messageCopyImage writes decrypted image blob to navigator.clipboard.write via ClipboardItem", async () => {
+    const mediaBytes = new Uint8Array([9, 8, 7]);
+    const { client } = createPwaClient({
+      createWorker: () => {
+        const w = new MockWorker();
+        w.handler = (req) => {
+          if (req.method === "load_media_blob") {
+            return { bytes: mediaBytes, mimeType: "image/png" };
+          }
+          return null;
+        };
+        return w;
+      },
+    });
+
+    const writeSpy = vi.fn().mockResolvedValue(undefined);
+    const origClipboard = navigator.clipboard;
+    const origClipboardItem = (globalThis as { ClipboardItem?: unknown }).ClipboardItem;
+    class FakeClipboardItem {
+      constructor(public readonly items: Record<string, Blob>) {}
+    }
+    Object.defineProperty(navigator, "clipboard", {
+      value: { write: writeSpy },
+      configurable: true,
+    });
+    (globalThis as { ClipboardItem?: unknown }).ClipboardItem = FakeClipboardItem;
+
+    try {
+      await client.messageCopyImage("c1", "m1");
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      const arg = writeSpy.mock.calls[0]?.[0] as FakeClipboardItem[];
+      expect(arg).toHaveLength(1);
+      expect(arg[0]!.items["image/png"]).toBeInstanceOf(Blob);
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: origClipboard, configurable: true });
+      (globalThis as { ClipboardItem?: unknown }).ClipboardItem = origClipboardItem;
+    }
   });
 });

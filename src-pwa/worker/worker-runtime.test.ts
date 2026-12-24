@@ -1,18 +1,27 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory as FakeIDBFactory } from "fake-indexeddb";
 import * as wasmPkg from "../../crates/zahoo-crypto-wasm/pkg-node/zahoo_crypto_wasm.js";
+import * as cryptoBridge from "./crypto-bridge";
 import {
   initCryptoWasm,
   encryptMessage,
+  encryptReaction,
+  encryptPollVote,
+  encryptUserState,
+  signPollClose,
   type WasmCryptoModule,
 } from "./crypto-bridge";
 import { PwaVault } from "./vault";
 import { WorkerRuntime } from "./index";
+import { WorkerState } from "./state";
+import { handleAuthLockSession, handleAuthRegister } from "./handlers/auth";
+import { handleRealtimeFrame } from "./handlers/realtime";
 import type {
   ConversationMemberKeyRow,
   ConversationMemberRow,
   ConversationRow,
   MessageReactionRow,
+  MessageReadRow,
   MessageRow,
   PinnedMessageRow,
   PollClosureRow,
@@ -75,8 +84,11 @@ interface MockDb {
   reactions: MessageReactionRow[];
   pollVotes: PollVoteRow[];
   pollClosures: PollClosureRow[];
+  messageReads: MessageReadRow[];
   userStates: Map<string, UserEncryptedStateRow>;
   storage: Map<string, Uint8Array>;
+  pushMutedCalls: Array<{ method: string; body?: unknown; query: string }>;
+  pushDndCalls: Array<{ body?: unknown }>;
   linkPreviewCalls: number;
   refreshCalls: number;
 }
@@ -96,8 +108,11 @@ function createMockSupabase() {
     reactions: [],
     pollVotes: [],
     pollClosures: [],
+    messageReads: [],
     userStates: new Map(),
     storage: new Map(),
+    pushMutedCalls: [],
+    pushDndCalls: [],
     linkPreviewCalls: 0,
     refreshCalls: 0,
   };
@@ -581,10 +596,31 @@ function createMockSupabase() {
     }
 
     if (path === "/rest/v1/message_reads" && method === "GET") {
-      return jsonResp([]);
+      const cidEq = parseEq(url.searchParams.get("conversation_id"));
+      const midIn = parseIn(url.searchParams.get("message_id"));
+      const list = db.messageReads.filter(
+        (r) => (!cidEq || r.conversation_id === cidEq) && (!midIn || midIn.includes(r.message_id))
+      );
+      return jsonResp(list);
     }
     if (path === "/rest/v1/message_reads" && method === "POST") {
       return jsonResp({}, 201);
+    }
+
+    if (path === "/rest/v1/push_muted_conversations") {
+      db.pushMutedCalls.push({
+        method,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        query: url.search,
+      });
+      return jsonResp({}, 204);
+    }
+
+    if (path === "/rest/v1/push_user_settings") {
+      db.pushDndCalls.push({
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return jsonResp({}, 204);
     }
 
     if (path === "/rest/v1/user_encrypted_state" && method === "GET") {
@@ -829,6 +865,29 @@ function createMockSupabase() {
       path === "/rest/v1/rpc/mark_all_conversations_read"
     ) {
       return jsonResp(0);
+    }
+
+    if (path === "/rest/v1/rpc/set_conversation_background") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        p_conv_id: string;
+        p_bg_id: string | null;
+        p_bg_epoch: number | null;
+        p_bg_object_path: string | null;
+        p_bg_nonce: string | null;
+        p_bg_ciphertext: string | null;
+        p_bg_signature: string | null;
+      };
+      const conv = db.conversations.get(body.p_conv_id);
+      if (!conv) return jsonResp({ error: "not found" }, 404);
+      conv.bg_id = body.p_bg_id;
+      conv.bg_epoch = body.p_bg_epoch;
+      conv.bg_updated_by = body.p_bg_id ? callerId! : null;
+      conv.bg_object_path = body.p_bg_object_path;
+      conv.bg_nonce = body.p_bg_nonce ? hexToBytes(body.p_bg_nonce) : null;
+      conv.bg_ciphertext = body.p_bg_ciphertext ? hexToBytes(body.p_bg_ciphertext) : null;
+      conv.bg_signature = body.p_bg_signature ? hexToBytes(body.p_bg_signature) : null;
+      conv.bg_updated_at = body.p_bg_id ? new Date().toISOString() : null;
+      return jsonResp(serializeConv(conv));
     }
 
     if (path === "/rest/v1/rpc/upsert_user_encrypted_state") {
@@ -1334,5 +1393,866 @@ describe("WorkerRuntime integration & adversarial suite", { timeout: 30_000 }, (
     expect(restoredPrefs.show_typing_indicators).toBe(false);
     expect(restoredPrefs.notification_privacy).toBe("full_preview");
     expect(restoredPrefs.share_last_active).toBe(false);
+  });
+
+  it("signs poll_close with Ed25519 and verifies closed_by_id", async () => {
+    const alice = makeRuntime(mock.fetchImpl, aliceVault);
+    const aliceProf = (await alice.dispatch("auth_register", {
+      username: "alice",
+      password: "pw1",
+      displayName: "Alice",
+    })) as { id: string };
+    const conv = (await alice.dispatch("conversation_create_group", {
+      name: "Poll Group",
+      memberUserIds: [],
+    })) as { id: string; current_epoch: number };
+    const pollMsg = (await alice.dispatch("poll_create", {
+      conversationId: conv.id,
+      question: "Ship?",
+      options: ["Yes", "No"],
+      allowMultiple: false,
+    })) as { id: string };
+
+    const closed = (await alice.dispatch("poll_close", {
+      conversationId: conv.id,
+      messageId: pollMsg.id,
+    })) as { is_closed: boolean; closed_by_id: string | null; closed_at: string | null };
+
+    expect(closed.is_closed).toBe(true);
+    expect(closed.closed_by_id).toBe(aliceProf.id);
+    expect(closed.closed_at).toBeTruthy();
+
+    const closureRow = mock.db.pollClosures.find((c) => c.message_id === pollMsg.id)!;
+    expect(closureRow).toBeDefined();
+    expect(closureRow.signature.length).toBe(64);
+    expect(closureRow.signature.some((b) => b !== 0)).toBe(true);
+
+    const aliceDbProfile = mock.db.profiles.get(aliceProf.id)!;
+    expect(
+      wasmPkg.verify_poll_close(
+        conv.id,
+        pollMsg.id,
+        aliceProf.id,
+        closureRow.epoch,
+        aliceDbProfile.public_sign_key,
+        closureRow.signature
+      )
+    ).toBe(true);
+  });
+
+  it("fails closed when server returns invalid, zero, wrong-epoch, or wrong-signer poll_closures", async () => {
+    const alice = makeRuntime(mock.fetchImpl, aliceVault);
+    const bob = makeRuntime(mock.fetchImpl, bobVault);
+
+    const aliceProf = (await alice.dispatch("auth_register", {
+      username: "alice",
+      password: "pw1",
+      displayName: "Alice",
+    })) as { id: string };
+    await bob.dispatch("auth_register", {
+      username: "bob",
+      password: "pw2",
+      displayName: "Bob",
+    });
+    const bobKeys = bob.getRawKeysForTest()!;
+    const conv = (await alice.dispatch("conversation_create_group", {
+      name: "Adversarial Poll",
+      memberUserIds: [],
+    })) as { id: string; current_epoch: number };
+    const pollMsg = (await alice.dispatch("poll_create", {
+      conversationId: conv.id,
+      question: "Safe?",
+      options: ["A", "B"],
+      allowMultiple: false,
+    })) as { id: string };
+
+    const aliceKeys = alice.getRawKeysForTest()!;
+
+    // Case 1: 64 all-zero bytes signature
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: new Uint8Array(64),
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    let list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    let poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+
+    // Case 2: wrong-epoch signature (signed for epoch 2, row claims epoch 1)
+    const wrongEpochSig = wasmPkg.sign_poll_close(
+      conv.id,
+      pollMsg.id,
+      aliceProf.id,
+      2,
+      aliceKeys.ed25519Priv
+    );
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: wrongEpochSig,
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+
+    // Case 3: another user's signature (signed by Bob, row claims closed_by Alice)
+    const wrongSignerSig = wasmPkg.sign_poll_close(
+      conv.id,
+      pollMsg.id,
+      aliceProf.id,
+      1,
+      bobKeys.ed25519Priv
+    );
+    mock.db.pollClosures = [
+      {
+        conversation_id: conv.id,
+        message_id: pollMsg.id,
+        closed_by: aliceProf.id,
+        epoch: 1,
+        signature: wrongSignerSig,
+        closed_at: new Date().toISOString(),
+      },
+    ];
+    list = (await alice.dispatch("message_list", { conversationId: conv.id })) as Array<{
+      id: string;
+      poll: { is_closed: boolean; closed_by_id: string | null; closed_at: string | null } | null;
+    }>;
+    poll = list.find((m) => m.id === pollMsg.id)!.poll!;
+    expect(poll.is_closed).toBe(false);
+    expect(poll.closed_by_id).toBeNull();
+    expect(poll.closed_at).toBeNull();
+  });
+
+  describe("realtime dispatch & locked-state gating", () => {
+    function createMockWsHarness() {
+      let currentWs: {
+        readyState: number;
+        send: (data: string) => void;
+        close: () => void;
+        onopen: (() => void) | null;
+        onmessage: ((ev: { data: string }) => void) | null;
+        onerror: (() => void) | null;
+        onclose: (() => void) | null;
+      } | null = null;
+      const sent: string[] = [];
+
+      const createWebSocket = () => {
+        const ws = {
+          readyState: 1,
+          send: (data: string) => sent.push(data),
+          close: () => {
+            ws.readyState = 3;
+          },
+          onopen: null as (() => void) | null,
+          onmessage: null as ((ev: { data: string }) => void) | null,
+          onerror: null as (() => void) | null,
+          onclose: null as (() => void) | null,
+        };
+        currentWs = ws;
+        return ws as unknown as WebSocket;
+      };
+
+      const deliver = (frame: Record<string, unknown>) => {
+        currentWs?.onmessage?.({ data: JSON.stringify(frame) });
+      };
+
+      return { createWebSocket, deliver, sent, getWs: () => currentWs };
+    }
+
+    async function waitForEvent(
+      events: Array<{ event: string; payload: unknown }>,
+      name: string,
+      timeoutMs = 1500
+    ): Promise<{ event: string; payload: unknown }> {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const found = events.find((e) => e.event === name);
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for event: ${name}`);
+    }
+
+    it("emits realtime:typing_changed on broadcast typing frame", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+
+      await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const convId = crypto.randomUUID();
+      const bobId = crypto.randomUUID();
+
+      harness.deliver({
+        topic: `realtime:room:${convId}`,
+        event: "broadcast",
+        payload: {
+          type: "broadcast",
+          event: "typing",
+          payload: {
+            conversation_id: convId,
+            user_id: bobId,
+            display_name: "Bob",
+            is_typing: true,
+          },
+        },
+      });
+
+      const ev = await waitForEvent(events, "realtime:typing_changed");
+      expect(ev.payload).toEqual({
+        conversation_id: convId,
+        typing_users: [{ user_id: bobId, display_name: "Bob" }],
+      });
+    });
+
+    it("handles postgres_changes messages INSERT and DELETE", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+      const bob = makeRuntime(mock.fetchImpl, bobVault);
+
+      await alice.dispatch("auth_register", { username: "alice", password: "pw1", displayName: "Alice" });
+      const bobProf = (await bob.dispatch("auth_register", {
+        username: "bob",
+        password: "pw2",
+        displayName: "Bob",
+      })) as { id: string };
+      await alice.dispatch("contact_add_by_username", { username: "bob" });
+      const group = (await alice.dispatch("conversation_create_group", {
+        name: "RT Group",
+        memberUserIds: [bobProf.id],
+      })) as { id: string };
+      await new Promise((r) => setTimeout(r, 10));
+
+      const sent = (await bob.dispatch("message_send", {
+        conversationId: group.id,
+        text: "incoming realtime",
+      })) as { id: string };
+
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "messages",
+            type: "INSERT",
+            record: {
+              id: sent.id,
+              conversation_id: group.id,
+              sender_id: bobProf.id,
+            },
+          },
+        },
+      });
+
+      const upsert = await waitForEvent(events, "realtime:message_upsert");
+      expect(upsert.payload).toMatchObject({
+        id: sent.id,
+        conversation_id: group.id,
+        status: "verified",
+        text: "incoming realtime",
+      });
+
+      // Now DELETE the message
+      events.length = 0;
+      mock.db.messages.delete(sent.id);
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "messages",
+            type: "DELETE",
+            old_record: {
+              id: sent.id,
+              conversation_id: group.id,
+            },
+          },
+        },
+      });
+
+      const expired = await waitForEvent(events, "realtime:messages_expired");
+      expect(expired.payload).toEqual({
+        conversation_id: group.id,
+        message_ids: [sent.id],
+      });
+      const deleted = await waitForEvent(events, "realtime:message_deleted");
+      expect(deleted.payload).toEqual({
+        message_id: sent.id,
+        conversation_id: group.id,
+      });
+      const pinsChanged = await waitForEvent(events, "realtime:pins_changed");
+      expect(pinsChanged.payload).toEqual({ conversation_id: group.id });
+      const convUpdated = await waitForEvent(events, "realtime:conversation_updated");
+      expect((convUpdated.payload as { id: string }).id).toBe(group.id);
+    });
+
+    it("handles message_reactions, poll_votes, poll_closures (fail-closed), and pinned_messages", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+      const bob = makeRuntime(mock.fetchImpl, bobVault);
+
+      const aliceProf = (await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      })) as { id: string };
+      const bobProf = (await bob.dispatch("auth_register", {
+        username: "bob",
+        password: "pw2",
+        displayName: "Bob",
+      })) as { id: string };
+      await alice.dispatch("contact_add_by_username", { username: "bob" });
+      const group = (await alice.dispatch("conversation_create_group", {
+        name: "RT Interactive",
+        memberUserIds: [bobProf.id],
+      })) as { id: string };
+      const pollMsg = (await alice.dispatch("poll_create", {
+        conversationId: group.id,
+        question: "Pizza?",
+        options: ["Yes", "No"],
+        allowMultiple: false,
+      })) as { id: string };
+      await new Promise((r) => setTimeout(r, 10));
+
+      const bobKeys = bob.getRawKeysForTest()!;
+      const ek = alice.getEpochKeyForTest(group.id, 1)!;
+
+      // Reaction
+      const encRx = encryptReaction(
+        group.id,
+        pollMsg.id,
+        bobProf.id,
+        1,
+        { emojis: ["🔥"] },
+        ek,
+        bobKeys.ed25519Priv
+      );
+      mock.db.reactions.push({
+        conversation_id: group.id,
+        message_id: pollMsg.id,
+        user_id: bobProf.id,
+        epoch: 1,
+        nonce: encRx.nonce,
+        ciphertext: encRx.ciphertext,
+        signature: encRx.signature,
+        updated_at: new Date().toISOString(),
+      });
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "message_reactions",
+            type: "INSERT",
+            record: { conversation_id: group.id, message_id: pollMsg.id },
+          },
+        },
+      });
+      const rxEv = await waitForEvent(events, "realtime:reactions_changed");
+      expect(rxEv.payload).toMatchObject({
+        conversation_id: group.id,
+        message_id: pollMsg.id,
+        reactions: [expect.objectContaining({ emoji: "🔥", count: 1 })],
+      });
+
+      // Poll vote
+      const encVote = encryptPollVote(
+        group.id,
+        pollMsg.id,
+        bobProf.id,
+        1,
+        { option_indices: [0] },
+        2,
+        false,
+        ek,
+        bobKeys.ed25519Priv
+      );
+      mock.db.pollVotes.push({
+        conversation_id: group.id,
+        message_id: pollMsg.id,
+        user_id: bobProf.id,
+        epoch: 1,
+        nonce: encVote.nonce,
+        ciphertext: encVote.ciphertext,
+        signature: encVote.signature,
+        updated_at: new Date().toISOString(),
+      });
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "poll_votes",
+            type: "INSERT",
+            record: { conversation_id: group.id, message_id: pollMsg.id },
+          },
+        },
+      });
+      const voteEv = await waitForEvent(events, "realtime:poll_updated");
+      expect((voteEv.payload as { poll: { total_voters: number } }).poll.total_voters).toBe(1);
+
+      // Invalid poll closure -> fail closed (is_closed: false)
+      mock.db.pollClosures = [
+        {
+          conversation_id: group.id,
+          message_id: pollMsg.id,
+          closed_by: aliceProf.id,
+          epoch: 1,
+          signature: new Uint8Array(64),
+          closed_at: new Date().toISOString(),
+        },
+      ];
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "poll_closures",
+            type: "INSERT",
+            record: { conversation_id: group.id, message_id: pollMsg.id },
+          },
+        },
+      });
+      const badCloseEv = await waitForEvent(events, "realtime:poll_updated");
+      expect((badCloseEv.payload as { poll: { is_closed: boolean } }).poll.is_closed).toBe(false);
+
+      // Valid poll closure
+      const aliceKeys = alice.getRawKeysForTest()!;
+      mock.db.pollClosures = [
+        {
+          conversation_id: group.id,
+          message_id: pollMsg.id,
+          closed_by: aliceProf.id,
+          epoch: 1,
+          signature: signPollClose(group.id, pollMsg.id, aliceProf.id, 1, aliceKeys.ed25519Priv),
+          closed_at: new Date().toISOString(),
+        },
+      ];
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "poll_closures",
+            type: "INSERT",
+            record: { conversation_id: group.id, message_id: pollMsg.id },
+          },
+        },
+      });
+      const goodCloseEv = await waitForEvent(events, "realtime:poll_updated");
+      expect((goodCloseEv.payload as { poll: { is_closed: boolean } }).poll.is_closed).toBe(true);
+
+      // Pinned message
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "pinned_messages",
+            type: "INSERT",
+            record: { conversation_id: group.id, message_id: pollMsg.id },
+          },
+        },
+      });
+      const pinEv = await waitForEvent(events, "realtime:pins_changed");
+      expect(pinEv.payload).toEqual({ conversation_id: group.id });
+      const pinUpsert = await waitForEvent(events, "realtime:message_upsert");
+      expect((pinUpsert.payload as { id: string }).id).toBe(pollMsg.id);
+    });
+
+    it("batches message_reads within 75 ms and emits realtime:read_receipts_batch", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+      const aliceProf = (await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      })) as { id: string };
+      const group = (await alice.dispatch("conversation_create_group", {
+        name: "Reads",
+        memberUserIds: [],
+      })) as { id: string };
+      const m1 = (await alice.dispatch("message_send", { conversationId: group.id, text: "1" })) as { id: string };
+      const m2 = (await alice.dispatch("message_send", { conversationId: group.id, text: "2" })) as { id: string };
+      await new Promise((r) => setTimeout(r, 10));
+
+      const seenAt = new Date().toISOString();
+      mock.db.messageReads.push(
+        { conversation_id: group.id, message_id: m1.id, user_id: aliceProf.id, seen_at: seenAt },
+        { conversation_id: group.id, message_id: m2.id, user_id: aliceProf.id, seen_at: seenAt }
+      );
+
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: { data: { table: "message_reads", type: "INSERT", record: { conversation_id: group.id, message_id: m1.id } } },
+      });
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: { data: { table: "message_reads", type: "INSERT", record: { conversation_id: group.id, message_id: m2.id } } },
+      });
+
+      const batchEv = await waitForEvent(events, "realtime:read_receipts_batch", 500);
+      const batch = batchEv.payload as {
+        conversation_id: string;
+        receipts: Array<{ message_id: string; seen_by: Array<{ user_id: string }> }>;
+      };
+      expect(batch.conversation_id).toBe(group.id);
+      expect(batch.receipts.map((r) => r.message_id).sort()).toEqual([m1.id, m2.id].sort());
+      const emittedBatches = events.filter((e) => e.event === "realtime:read_receipts_batch");
+      expect(emittedBatches).toHaveLength(1);
+    });
+
+    it("handles conversation_members self DELETE, conversation UPDATE, and contacts events", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+      const aliceProf = (await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      })) as { id: string };
+      const group = (await alice.dispatch("conversation_create_group", {
+        name: "Membership",
+        memberUserIds: [],
+      })) as { id: string };
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Conversation update
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: { table: "conversations", type: "UPDATE", record: { id: group.id } },
+        },
+      });
+      const convUp = await waitForEvent(events, "realtime:conversation_updated");
+      expect((convUp.payload as { id: string }).id).toBe(group.id);
+
+      // Contacts event
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: { data: { table: "contacts", type: "INSERT", record: {} } },
+      });
+      await waitForEvent(events, "realtime:contact_added");
+
+      // Self removed from group
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "conversation_members",
+            type: "DELETE",
+            old_record: { conversation_id: group.id, user_id: aliceProf.id },
+          },
+        },
+      });
+      const rem = await waitForEvent(events, "realtime:conversation_removed");
+      expect(rem.payload).toEqual({ conversation_id: group.id });
+      expect(alice.getEpochKeyForTest(group.id, 1)).toBeNull();
+    });
+
+    it("syncs user_encrypted_state on newer version and emits preference events", async () => {
+      const harness = createMockWsHarness();
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const alice = new WorkerRuntime({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: harness.createWebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+      const aliceProf = (await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      })) as { id: string };
+      await new Promise((r) => setTimeout(r, 10));
+
+      const raw = alice.getRawKeysForTest()!;
+      const sess = await aliceVault.loadSession();
+      const keys = {
+        x25519_private: sess!.x25519_private_b64,
+        x25519_public: sess!.x25519_public_b64,
+        ed25519_private: sess!.ed25519_private_b64,
+        ed25519_public: sess!.ed25519_public_b64,
+      };
+      const peerId = crypto.randomUUID();
+      const convId = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+      const env = encryptUserState(
+        raw.userId,
+        1,
+        {
+          bookmarks: {},
+          contact_nicknames: { [peerId]: { value: "Bestie", updated_at: nowIso } },
+          archived_conversations: {},
+          pinned_conversations: {},
+          manually_unread_conversations: {},
+          conversation_alert_modes: {},
+          timed_mutes: {},
+          quick_send_emojis: { [convId]: { value: "🚀", updated_at: nowIso } },
+          quick_reaction_emojis: { value: ["🎉"], updated_at: nowIso },
+          local_read_watermarks: {},
+          privacy_prefs: { value: null, updated_at: "1970-01-01T00:00:00Z" },
+        },
+        keys
+      );
+      mock.db.userStates.set(aliceProf.id, {
+        user_id: aliceProf.id,
+        version: 1,
+        nonce: env.nonce,
+        ciphertext: env.ciphertext,
+        signature: env.signature,
+        updated_at: nowIso,
+      });
+
+      events.length = 0;
+      harness.deliver({
+        topic: "realtime:public",
+        event: "postgres_changes",
+        payload: {
+          data: {
+            table: "user_encrypted_state",
+            type: "UPDATE",
+            record: { user_id: aliceProf.id, version: 1 },
+          },
+        },
+      });
+
+      await waitForEvent(events, "preferences:conversation_organization_updated");
+      const nickEv = await waitForEvent(events, "preferences:contact_nicknames_updated");
+      expect(nickEv.payload).toEqual({ contact_nicknames: { [peerId]: "Bestie" } });
+      const emojiEv = await waitForEvent(events, "preferences:emoji_preferences_updated");
+      expect((emojiEv.payload as { quick_reaction_emojis: string[] }).quick_reaction_emojis).toEqual(["🎉"]);
+    });
+
+    it("fails closed while locked: zero decryption calls and zero plaintext events", async () => {
+      const events: Array<{ event: string; payload: unknown }> = [];
+      const st = new WorkerState({
+        supabaseConfig: { url: SUPABASE_URL, anonKey: SUPABASE_ANON },
+        vault: aliceVault,
+        fetchImpl: mock.fetchImpl,
+        createWebSocket: () =>
+          ({
+            readyState: 3,
+            send: () => {},
+            close: () => {},
+            onopen: null,
+            onmessage: null,
+            onerror: null,
+            onclose: null,
+          }) as unknown as WebSocket,
+        onEvent: (event, payload) => events.push({ event, payload }),
+      });
+
+      const aliceProf = await handleAuthRegister(st, {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      });
+      await handleAuthLockSession(st);
+      events.length = 0;
+
+      const spyMsg = vi.spyOn(cryptoBridge, "verifyDecryptMessage");
+      const spyRx = vi.spyOn(cryptoBridge, "verifyDecryptReaction");
+      const spyVote = vi.spyOn(cryptoBridge, "verifyDecryptPollVote");
+      const spyState = vi.spyOn(cryptoBridge, "verifyDecryptUserState");
+
+      const cid = crypto.randomUUID();
+      const mid = crypto.randomUUID();
+      for (const table of [
+        "messages",
+        "message_reactions",
+        "poll_votes",
+        "poll_closures",
+        "user_encrypted_state",
+      ]) {
+        await handleRealtimeFrame(st, aliceProf.id, {
+          topic: "realtime:public",
+          event: "postgres_changes",
+          payload: {
+            data: {
+              table,
+              type: "INSERT",
+              record: { id: mid, conversation_id: cid, sender_id: aliceProf.id, version: 99 },
+            },
+          },
+        });
+      }
+
+      expect(spyMsg).not.toHaveBeenCalled();
+      expect(spyRx).not.toHaveBeenCalled();
+      expect(spyVote).not.toHaveBeenCalled();
+      expect(spyState).not.toHaveBeenCalled();
+      expect(events.some((e) => e.event === "realtime:message_upsert")).toBe(false);
+      expect(events.some((e) => e.event === "realtime:reactions_changed")).toBe(false);
+      expect(events.some((e) => e.event === "realtime:poll_updated")).toBe(false);
+      expect(events.some((e) => e.event === "preferences:conversation_organization_updated")).toBe(false);
+
+      spyMsg.mockRestore();
+      spyRx.mockRestore();
+      spyVote.mockRestore();
+      spyState.mockRestore();
+    });
+
+    it("projects opaque push mute/dnd on preferences_update and presence_set_status", async () => {
+      const alice = makeRuntime(mock.fetchImpl, aliceVault);
+      await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      });
+      const convId = crypto.randomUUID();
+      const mutedUntil = new Date(Date.now() + 3600_000).toISOString();
+
+      await alice.dispatch("preferences_update", {
+        conversationAlertModes: { [convId]: "muted" },
+        timedMutes: { [convId]: { muted_until: mutedUntil, previous_mode: "all" } },
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(mock.db.pushMutedCalls.length).toBeGreaterThan(0);
+
+      await alice.dispatch("presence_set_status", {
+        availability: "dnd",
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(mock.db.pushDndCalls.length).toBeGreaterThan(0);
+    });
+
+    it("encrypts, uploads, and decrypts chat background via zahoo-media://bg/... and fails closed on tampering", async () => {
+      const alice = makeRuntime(mock.fetchImpl, aliceVault);
+      await alice.dispatch("auth_register", {
+        username: "alice",
+        password: "pw1",
+        displayName: "Alice",
+      });
+      const conv = (await alice.dispatch("conversation_open_note_to_self")) as {
+        id: string;
+        background_url: string | null;
+      };
+      const bgPlaintext = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42, 43, 44]);
+      const staged = (await alice.dispatch("attachment_stage_pasted_bytes", {
+        bytes: bgPlaintext,
+        fileName: "wall.png",
+        mimeType: "image/png",
+      })) as { paste_id: string };
+
+      const updated = (await alice.dispatch("conversation_set_background", {
+        conversationId: conv.id,
+        pastedBlobId: staged.paste_id,
+      })) as { id: string; background_url: string | null };
+
+      expect(updated.background_url).toMatch(new RegExp(`^zahoo-media://bg/${conv.id}/[^/]+$`));
+      const row = mock.db.conversations.get(conv.id)!;
+      expect(row.bg_object_path).toBe(`${conv.id}/bg_${row.bg_id}.enc`);
+      expect(mock.db.storage.has(`chat-media/${row.bg_object_path}`)).toBe(true);
+
+      const loaded = (await alice.dispatch("load_media_blob", {
+        uri: updated.background_url,
+      })) as { bytes: Uint8Array; mimeType: string };
+      expect(loaded.mimeType).toBe("image/png");
+      expect(Array.from(loaded.bytes)).toEqual(Array.from(bgPlaintext));
+
+      // Tamper signature -> fresh dispatch must fail closed with VERIFICATION_FAILED
+      const savedSig = new Uint8Array(row.bg_signature!);
+      row.bg_signature = new Uint8Array(savedSig.map((b, i) => (i === 0 ? b ^ 0xff : b)));
+      const alice2 = makeRuntime(mock.fetchImpl, aliceVault);
+      await alice2.dispatch("auth_restore_session");
+      await alice2.dispatch("auth_unlock_session", { password: "pw1" });
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      row.bg_signature = savedSig;
+
+      // Tamper ciphertext -> fail closed with VERIFICATION_FAILED
+      const storageKey = `chat-media/${row.bg_object_path}`;
+      const savedCipher = new Uint8Array(mock.db.storage.get(storageKey)!);
+      const tamperedCipher = new Uint8Array(savedCipher);
+      tamperedCipher[0] ^= 0xff;
+      mock.db.storage.set(storageKey, tamperedCipher);
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      mock.db.storage.set(storageKey, savedCipher);
+
+      // Non-canonical bg_object_path -> fail closed with VERIFICATION_FAILED
+      const savedPath = row.bg_object_path;
+      row.bg_object_path = "../escape.enc";
+      await expect(
+        alice2.dispatch("load_media_blob", { uri: updated.background_url })
+      ).rejects.toMatchObject({ code: "VERIFICATION_FAILED" });
+      row.bg_object_path = savedPath;
+    });
   });
 });

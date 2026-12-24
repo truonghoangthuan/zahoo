@@ -33,6 +33,7 @@ import {
   handleConversationOpenNoteToSelf,
   handleConversationRemoveGroupMember,
   handleConversationRenameGroup,
+  handleConversationSetBackground,
   handleConversationSetDisappearingTimer,
   handleConversationStartDirect,
   handleConversationUpdateGroupAvatar,
@@ -223,7 +224,7 @@ export class WorkerRuntime {
       case "conversation_set_disappearing_timer":
         return handleConversationSetDisappearingTimer(this.state, p as never);
       case "conversation_set_background":
-        throw new WorkerError("UNSUPPORTED_ON_PWA", "Chat background upload is not yet supported");
+        return handleConversationSetBackground(this.state, p as never);
 
       // Messages, Polls, Search & Media
       case "message_load_initial":

@@ -11,7 +11,7 @@ describe("KeyboardShortcutsModal", () => {
     expect(labelledBy).toBeDefined();
     expect(html).toContain(`<h2 id="${labelledBy}"`);
     expect(html).toContain('aria-label="Close keyboard shortcuts"');
-    expect(html).toContain("fixed top-8 inset-x-0 bottom-0 z-50");
+    expect(html).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-50");
     expect(html).toContain("bg-black/60 backdrop-blur-xs");
     expect(html).toContain("animate-scale-in");
   });

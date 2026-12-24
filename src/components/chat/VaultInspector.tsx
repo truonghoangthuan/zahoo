@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   ChevronDown,
   ChevronRight,
@@ -21,7 +22,7 @@ const EmojiPickerPopover = lazy(() =>
   import("../common/EmojiPickerPopover").then((m) => ({ default: m.EmojiPickerPopover }))
 );
 import { formatTimedMuteRemaining, getPresenceMeta, resolveUserDisplayName } from "../../lib/conversations";
-import { extractErrorMessage, zahooClient } from "../../lib/client";
+import { extractErrorMessage, isPwaClient, zahooClient } from "../../lib/client";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import {
   resolveEffectiveLastActive,
@@ -100,7 +101,7 @@ function LeaderboardAvatar({
   }, [avatarUrl]);
   if (avatarUrl && !failed) {
     return (
-      <img
+      <ResolvedImage
         src={avatarUrl}
         alt={displayName}
         decoding="async"
@@ -430,7 +431,7 @@ export function VaultInspector({
         {conversation.is_group && (conversation.avatar_url || conversation.topic) && (
           <section className="p-4 flex items-center gap-3">
             {conversation.avatar_url ? (
-              <img
+              <ResolvedImage
                 src={conversation.avatar_url}
                 alt={conversation.name ?? "Group avatar"}
                 decoding="async"
@@ -528,7 +529,7 @@ export function VaultInspector({
                 </p>
               </div>
               {conversation.background_url && (
-                <img
+                <ResolvedImage
                   src={conversation.background_url}
                   alt="Current chat background preview"
                   decoding="async"
@@ -673,6 +674,11 @@ export function VaultInspector({
                 <option value="muted">Muted</option>
               </select>
             </div>
+            {isPwaClient && alertMode === "mentions_only" && (
+              <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-canvas)] border border-[var(--border-default)] rounded-lg px-2.5 py-1.5">
+                Background push is silenced for Mentions-Only chats to preserve end-to-end encryption.
+              </p>
+            )}
             {onSetTimedMute && (
               <div className="flex items-center gap-1 flex-wrap">
                 {([1, 8, 24] as const).map((hrs) => (
@@ -1000,7 +1006,7 @@ export function VaultInspector({
 
   return (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
+      className="animate-fade-in fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40 flex justify-end bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
       <div className="animate-slide-in-right h-full" onClick={(e) => e.stopPropagation()}>

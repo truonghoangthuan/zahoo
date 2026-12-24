@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, Download, Eye, EyeOff, Loader2, Maximize2, Minus, Plus, X } from "lucide-react";
 import { zahooClient, extractErrorMessage } from "../../lib/client";
+import { useResolvedMediaUrl } from "../../lib/media-url";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { formatSpoilerMediaLabel } from "../../lib/formatting";
 import type { MediaAttachmentDto } from "../../lib/types";
@@ -44,6 +45,11 @@ export function MediaViewer({
   const [prevSpoilerResetVersion, setPrevSpoilerResetVersion] = useState(spoilerResetVersion);
   const [videoError, setVideoError] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const resolvedMedia = useResolvedMediaUrl(attachment.media_url, {
+    kind: isVideo ? "video" : "image",
+    sizeBytes: attachment.size_bytes,
+  });
+  const mediaSrc = resolvedMedia.src ?? undefined;
 
   useEffect(() => {
     setVideoError(false);
@@ -133,7 +139,7 @@ export function MediaViewer({
 
   const lightbox = lightboxOpen ? (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
+      className="animate-fade-in fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-40 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6 overflow-hidden"
       onClick={() => setLightboxOpen(false)}
       onWheel={(e) => {
         e.preventDefault();
@@ -183,25 +189,33 @@ export function MediaViewer({
         className={`relative flex items-center justify-center max-w-full max-h-full rounded-lg ${isSpoilerBlurred ? "overflow-hidden" : ""}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <img
-          src={attachment.media_url ?? undefined}
-          alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
-          decoding="async"
-          onDoubleClick={(e) => {
-            if (isSpoilerBlurred) return;
-            e.stopPropagation();
-            setZoom((z) => toggleDoubleClickZoom(z));
-          }}
-          style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
-          title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
-          className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
-            isSpoilerBlurred
-              ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
-              : zoom > MIN_LIGHTBOX_ZOOM
-              ? "cursor-zoom-out"
-              : "cursor-zoom-in"
-          }`}
-        />
+        {resolvedMedia.loading ? (
+          <div
+            role="status"
+            aria-label="Loading media"
+            className="w-[min(80vw,28rem)] h-[min(60vh,20rem)] rounded-lg bg-white/10 motion-safe:animate-pulse"
+          />
+        ) : (
+          <img
+            src={mediaSrc}
+            alt={isSpoilerBlurred ? formatSpoilerMediaLabel(attachment.mime_type) : attachment.file_name}
+            decoding="async"
+            onDoubleClick={(e) => {
+              if (isSpoilerBlurred) return;
+              e.stopPropagation();
+              setZoom((z) => toggleDoubleClickZoom(z));
+            }}
+            style={isSpoilerBlurred ? undefined : { transform: `scale(${zoom})` }}
+            title={isSpoilerBlurred ? undefined : "Double-click to zoom"}
+            className={`animate-scale-in max-w-[calc(100vw-3rem)] max-h-[calc(100vh-5rem)] object-contain rounded-lg transition-transform duration-150 ${
+              isSpoilerBlurred
+                ? "blur-2xl scale-110 brightness-50 pointer-events-none select-none"
+                : zoom > MIN_LIGHTBOX_ZOOM
+                ? "cursor-zoom-out"
+                : "cursor-zoom-in"
+            }`}
+          />
+        )}
         {isSpoilerBlurred ? (
           <button
             type="button"
@@ -292,7 +306,13 @@ export function MediaViewer({
           className={`relative group overflow-hidden ${mediaBoxClass}`}
           style={mediaBoxStyle}
         >
-          {videoError && !isSpoilerBlurred ? (
+          {resolvedMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-full h-full bg-[var(--bg-hover)] motion-safe:animate-pulse"
+            />
+          ) : videoError && !isSpoilerBlurred ? (
             <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black/80 px-4 py-6 text-center text-white">
               <button
                 type="button"
@@ -311,7 +331,7 @@ export function MediaViewer({
           ) : (
             <video
               ref={videoRef}
-              src={attachment.media_url ?? undefined}
+              src={mediaSrc}
               controls={!isSpoilerBlurred}
               preload="metadata"
               onError={() => setVideoError(true)}
@@ -320,7 +340,7 @@ export function MediaViewer({
               }`}
             />
           )}
-          {isSpoilerBlurred ? (
+          {resolvedMedia.loading ? null : isSpoilerBlurred ? (
             <button
               type="button"
               data-no-dblclick-reply="true"
@@ -373,10 +393,16 @@ export function MediaViewer({
           className={`relative overflow-hidden ${mediaBoxClass}`}
           style={mediaBoxStyle}
         >
-          {isSpoilerBlurred ? (
+          {resolvedMedia.loading ? (
+            <div
+              role="status"
+              aria-label="Loading media"
+              className="w-full h-full bg-[var(--bg-hover)] motion-safe:animate-pulse"
+            />
+          ) : isSpoilerBlurred ? (
             <>
               <img
-                src={attachment.media_url ?? undefined}
+                src={mediaSrc}
                 alt={formatSpoilerMediaLabel(attachment.mime_type)}
                 decoding="async"
                 className="w-full h-full object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none"
@@ -415,7 +441,7 @@ export function MediaViewer({
                 aria-label={isExpandable ? `View full-size image: ${attachment.file_name}` : undefined}
               >
                 <img
-                  src={attachment.media_url ?? undefined}
+                  src={mediaSrc}
                   alt={attachment.file_name}
                   decoding="async"
                   className="w-full h-full object-cover"

@@ -40,24 +40,7 @@ function makeLockedStub(s: VaultSessionRecord): VaultLockedStub {
   };
 }
 
-function connectRealtime(state: WorkerState, userId: string, token: string): void {
-  state.realtime.connect(state.cfg, userId, token, {
-    tokenProvider: () => state.ensureFreshAccessToken(),
-    onEvent: (frame) => {
-      if (frame.event === "presence_state" || frame.event === "presence_diff") {
-        const presenceByUser = state.realtime.presenceMap();
-        const onlineIds = Object.entries(presenceByUser)
-          .filter(([, p]) => p.availability !== "offline")
-          .map(([uid]) => uid);
-        state.emit("realtime:presence_changed", {
-          online_user_ids: onlineIds,
-          presence_by_user: presenceByUser,
-          last_active_by_user: state.realtime.lastActiveMap(),
-        });
-      }
-    },
-  });
-}
+import { connectWorkerRealtime } from "./realtime";
 
 export async function handleAuthRegister(
   state: WorkerState,
@@ -125,7 +108,7 @@ export async function handleAuthRegister(
 
   await state.vault.saveSession(session);
   state.installUnlockedSession(session);
-  connectRealtime(state, session.user_id, session.access_token);
+  connectWorkerRealtime(state, session.user_id, session.access_token);
   return state.buildUserProfileDto(session);
 }
 
@@ -185,7 +168,7 @@ export async function handleAuthLogin(
 
   await state.vault.saveSession(session);
   state.installUnlockedSession(session);
-  connectRealtime(state, session.user_id, session.access_token);
+  connectWorkerRealtime(state, session.user_id, session.access_token);
   return state.buildSessionRestoreDto();
 }
 
@@ -211,7 +194,7 @@ export async function handleAuthRestoreSession(state: WorkerState): Promise<Sess
   const touched: VaultSessionRecord = { ...stored, last_active_at_ms: state.now() };
   await state.vault.saveSession(touched);
   state.installUnlockedSession(touched);
-  connectRealtime(state, touched.user_id, touched.access_token);
+  connectWorkerRealtime(state, touched.user_id, touched.access_token);
   return state.buildSessionRestoreDto();
 }
 
@@ -265,7 +248,7 @@ export async function handleAuthUnlockSession(
   await state.vault.saveSession(unlocked);
   state.installUnlockedSession(unlocked);
   state.realtime.setLockedAway(unlocked.user_id, false);
-  connectRealtime(state, unlocked.user_id, unlocked.access_token);
+  connectWorkerRealtime(state, unlocked.user_id, unlocked.access_token);
   return state.buildSessionRestoreDto();
 }
 
@@ -386,12 +369,34 @@ export async function handleAuthRecoverAccount(
 
 export async function handleProfileUpdate(
   state: WorkerState,
-  params: { displayName?: string; avatarFilePath?: string }
+  params: { displayName?: string; avatarFilePath?: string; pastedBlobId?: string | null }
 ): Promise<UserProfileDto> {
   const { session } = state.requireUnlockedSession();
   const token = await state.ensureFreshAccessToken();
+  let avatarPath: string | undefined;
+  if (params.pastedBlobId) {
+    const staged = state.stagedFiles.get(params.pastedBlobId);
+    if (!staged) throw new WorkerError("NOT_FOUND", "Staged avatar file not found");
+    const lower = (staged.mimeType || "").toLowerCase();
+    const ext = lower.includes("png") ? "png" : lower.includes("webp") ? "webp" : "jpg";
+    const objectPath = `${session.user_id}/${crypto.randomUUID()}.${ext}`;
+    try {
+      await state.storage.uploadStorageObject(
+        token,
+        "avatars",
+        objectPath,
+        staged.mimeType || "image/png",
+        staged.bytes
+      );
+      avatarPath = objectPath;
+    } finally {
+      zeroizeBytes(staged.bytes);
+      state.stagedFiles.delete(params.pastedBlobId);
+    }
+  }
   const updated = await state.postgrest.updateProfile(token, session.user_id, {
     display_name: params.displayName,
+    ...(avatarPath !== undefined ? { avatar_path: avatarPath } : {}),
   });
   const next: VaultSessionRecord = {
     ...session,

@@ -33,7 +33,7 @@ describe("PollCreatorModal", () => {
     expect(html).toContain('aria-checked="false"');
     expect(html).toContain("ui-switch-thumb");
     expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled=""/);
-    expect(html).toContain("fixed top-8 inset-x-0 bottom-0 z-50");
+    expect(html).toContain("fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-50");
     expect(html).toContain("bg-black/60 backdrop-blur-xs");
   });
 });

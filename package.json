@@ -17,6 +17,7 @@
     "build:wasm:node": "wasm-pack build crates/zahoo-crypto-wasm --target nodejs --dev --out-dir pkg-node",
     "test:wasm": "npm run build:wasm:node && vitest run --config crates/zahoo-crypto-wasm/vitest.config.ts",
     "test:e2e": "playwright test",
+    "test:e2e:pwa": "playwright test --config playwright.pwa.config.ts",
     "screenshot": "node scripts/screenshot-component.mjs",
     "tauri": "tauri"
   },

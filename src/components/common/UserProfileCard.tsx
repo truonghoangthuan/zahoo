@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ResolvedImage } from "./ResolvedImage";
 import { getInitials } from "../../lib/formatting";
 import { useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 
@@ -111,7 +112,7 @@ export function UserProfileCard({
       className="animate-scale-in fixed z-50 w-60 rounded-xl border border-[var(--border-elevated)] bg-[var(--bg-surface-elevated)] p-3 shadow-[var(--shadow-elevated)] flex items-center gap-3"
     >
       {user.avatarUrl && !avatarFailed ? (
-        <img
+        <ResolvedImage
           src={user.avatarUrl}
           alt={effectiveDisplayName}
           decoding="async"

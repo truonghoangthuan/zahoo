@@ -159,7 +159,7 @@ export function AppShell({
     >
       {!sidebarCollapsed && isNarrow && (
         <div
-          className="fixed top-8 inset-x-0 bottom-0 z-[45] flex bg-black/50 backdrop-blur-xs"
+          className="fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-[45] flex bg-black/50 backdrop-blur-xs"
           onClick={() => onCloseSidebar?.()}
         >
           <aside

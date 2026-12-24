@@ -512,4 +512,156 @@ describe("zahoo-crypto-wasm cross-target parity", () => {
       expect(msg).not.toContain("golden bookmark");
     }
   });
+
+  it("signs and verifies poll closures and fails closed on tampering or invalid inputs", () => {
+    const { inputs } = vectors;
+    const senderEdPriv = fromBase64(inputs.sender_keys.ed25519_private);
+    const senderEdPub = fromBase64(inputs.sender_keys.ed25519_public);
+    const otherKp = wasm.generate_identity_keypair() as {
+      ed25519_public: Uint8Array;
+    };
+
+    const sig = wasm.sign_poll_close(
+      inputs.conversation_id,
+      inputs.message_id,
+      inputs.user_id,
+      inputs.epoch,
+      senderEdPriv
+    );
+    expect(sig).toBeInstanceOf(Uint8Array);
+    expect(sig.length).toBe(64);
+    expect(toHex(sig)).not.toBe("00".repeat(64));
+
+    // Exact tuple verifies true
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        sig
+      )
+    ).toBe(true);
+
+    // 1-bit flip in signature
+    const flippedSig = new Uint8Array(sig);
+    flippedSig[0] ^= 0x01;
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        flippedSig
+      )
+    ).toBe(false);
+
+    // 64 zero bytes signature
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        new Uint8Array(64)
+      )
+    ).toBe(false);
+
+    // Wrong signature length
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        sig.slice(0, 63)
+      )
+    ).toBe(false);
+
+    // Wrong epoch
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch + 1,
+        senderEdPub,
+        sig
+      )
+    ).toBe(false);
+
+    // Wrong closedBy
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.recipient_id,
+        inputs.epoch,
+        senderEdPub,
+        sig
+      )
+    ).toBe(false);
+
+    // Wrong messageId
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.attachment_message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        sig
+      )
+    ).toBe(false);
+
+    // Wrong conversationId
+    expect(
+      wasm.verify_poll_close(
+        inputs.other_conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPub,
+        sig
+      )
+    ).toBe(false);
+
+    // Wrong signer public key
+    expect(
+      wasm.verify_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        otherKp.ed25519_public,
+        sig
+      )
+    ).toBe(false);
+
+    // Invalid private key length
+    expect(() =>
+      wasm.sign_poll_close(
+        inputs.conversation_id,
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPriv.slice(0, 31)
+      )
+    ).toThrow("invalid key length");
+
+    // Malformed UUID
+    expect(() =>
+      wasm.sign_poll_close(
+        "not-a-uuid",
+        inputs.message_id,
+        inputs.user_id,
+        inputs.epoch,
+        senderEdPriv
+      )
+    ).toThrow("invalid input");
+  });
 });

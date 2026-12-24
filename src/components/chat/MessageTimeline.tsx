@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, Copy, Forward, History, Loader2, Lock, Trash2, X } from "lucide-react";
+import { useResolvedMediaUrl } from "../../lib/media-url";
 import type { MessageDto } from "../../lib/types";
 import {
   buildTimelineItems,
@@ -411,11 +412,15 @@ export const MessageTimeline = memo(function MessageTimeline({
   };
 
   const showScrollToBottomButton = shouldShowScrollToBottomButton(isNearBottom, unseenCount);
+  const resolvedBackground = useResolvedMediaUrl(backgroundUrl, { kind: "image" });
   const [failedBackgroundUrl, setFailedBackgroundUrl] = useState<string | null>(null);
   const showBackgroundError = Boolean(
-    backgroundVerificationFailed || (backgroundUrl && failedBackgroundUrl === backgroundUrl)
+    backgroundVerificationFailed ||
+      resolvedBackground.error ||
+      (backgroundUrl && failedBackgroundUrl === backgroundUrl)
   );
-  const activeBackgroundUrl = backgroundUrl && !showBackgroundError ? backgroundUrl : null;
+  const activeBackgroundUrl =
+    backgroundUrl && !showBackgroundError ? resolvedBackground.src : null;
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
@@ -429,7 +434,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             src={activeBackgroundUrl}
             alt=""
             decoding="async"
-            onError={() => setFailedBackgroundUrl(activeBackgroundUrl)}
+            onError={() => setFailedBackgroundUrl(backgroundUrl)}
             className="h-full w-full object-cover"
           />
           <div className="absolute inset-0 bg-[var(--bg-canvas)]/70" />
@@ -505,7 +510,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   End-to-End Encrypted
                 </p>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  Messages are end-to-end encrypted before leaving your Windows device.
+                  Messages are end-to-end encrypted before leaving your device.
                 </p>
               </div>
             </div>

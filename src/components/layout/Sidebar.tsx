@@ -1,4 +1,5 @@
 import { memo, useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   Ban,
   Bookmark,
@@ -121,6 +122,8 @@ interface SidebarProps {
   phoneDropPreview?: string;
   phoneDropTimestamp?: string | null;
   phoneDropUnreadCount?: number;
+  hidePhoneDrop?: boolean;
+  hideTabStrip?: boolean;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -172,6 +175,8 @@ export const Sidebar = memo(function Sidebar({
   phoneDropPreview = "Pair phone to start",
   phoneDropTimestamp = null,
   phoneDropUnreadCount = 0,
+  hidePhoneDrop = false,
+  hideTabStrip = false,
 }: SidebarProps) {
   const storeOnlineUserIds = useOnlineUserIdSet();
   const storePresenceByUser = usePresenceByUser();
@@ -342,16 +347,17 @@ export const Sidebar = memo(function Sidebar({
     () =>
       conversations.filter(
         (c) => !archivedSet.has(c.id) && isConversationUnreadForDisplay(c, manuallyUnreadConversationIds)
-      ).length + (phoneDropUnreadCount > 0 ? 1 : 0),
-    [conversations, archivedSet, manuallyUnreadConversationIds, phoneDropUnreadCount]
+      ).length + (!hidePhoneDrop && phoneDropUnreadCount > 0 ? 1 : 0),
+    [conversations, archivedSet, manuallyUnreadConversationIds, hidePhoneDrop, phoneDropUnreadCount]
   );
   const showPhoneDropRow = useMemo(() => {
+    if (hidePhoneDrop) return false;
     const matchesFilter =
       convFilter === "all" || (convFilter === "unread" && phoneDropUnreadCount > 0);
     if (!matchesFilter) return false;
     const q = conversationQuery.trim().toLowerCase();
     return q.length === 0 || "phone drop".includes(q);
-  }, [convFilter, phoneDropUnreadCount, conversationQuery]);
+  }, [hidePhoneDrop, convFilter, phoneDropUnreadCount, conversationQuery]);
   const archivedCount = useMemo(
     () => conversations.filter((c) => archivedSet.has(c.id)).length,
     [conversations, archivedSet]
@@ -408,11 +414,12 @@ export const Sidebar = memo(function Sidebar({
           </div>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Sidebar view"
-          className="grid grid-cols-3 border-b border-[var(--border-subtle)] -mx-3 px-3 text-xs"
-        >
+        {!hideTabStrip && (
+          <div
+            role="tablist"
+            aria-label="Sidebar view"
+            className="grid grid-cols-3 border-b border-[var(--border-subtle)] -mx-3 px-3 text-xs"
+          >
           <button
             ref={conversationsTabRef}
             id="sidebar-tab-conversations"
@@ -496,7 +503,8 @@ export const Sidebar = memo(function Sidebar({
               </span>
             )}
           </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {activeTab === "contacts" ? (
@@ -714,7 +722,7 @@ export const Sidebar = memo(function Sidebar({
                       >
                         <div className="relative shrink-0">
                           {showAvatar && c.avatar_url ? (
-                            <img
+                            <ResolvedImage
                               src={c.avatar_url}
                               alt={resolvedName}
                               decoding="async"

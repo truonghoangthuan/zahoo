@@ -26,9 +26,12 @@ import {
   encryptMessage,
   encryptPollVote,
   encryptReaction,
+  signPollClose,
+  verifyDecryptChatBackground,
   verifyDecryptMessage,
   verifyDecryptPollVote,
   verifyDecryptReaction,
+  verifyPollClose,
   zeroizeBytes,
 } from "../crypto-bridge";
 import { WorkerError } from "../protocol";
@@ -39,7 +42,7 @@ import {
 } from "../state";
 import { isCanonicalMessageMediaPath } from "../supabase/storage";
 import type { MessageRow, ProfileRow } from "../supabase/types";
-import { ensureProfiles, resolveEpochKey } from "./conversations";
+import { ensureProfiles, resolveEpochKey, validateBgObjectPath } from "./conversations";
 
 function classifyAttachmentKind(mimeType: string): AttachmentKind {
   const lower = mimeType.toLowerCase();
@@ -87,7 +90,7 @@ function failedMessageDto(
   };
 }
 
-async function hydrateReactions(
+export async function hydrateReactions(
   state: WorkerState,
   conversationId: string,
   messageIds: string[],
@@ -212,7 +215,20 @@ async function hydratePollStates(
         // Fail closed
       }
     }
-    const closure = closures.find((c) => c.message_id === mid) ?? null;
+    const closure =
+      closures.find((c) => {
+        if (c.message_id !== mid) return false;
+        const closerProfile = profiles.get(c.closed_by);
+        if (!closerProfile) return false;
+        return verifyPollClose(
+          conversationId,
+          c.message_id,
+          c.closed_by,
+          c.epoch,
+          closerProfile.public_sign_key,
+          c.signature
+        );
+      }) ?? null;
     const closedBy = closure ? profiles.get(closure.closed_by) : null;
     out.set(mid, {
       question: def.question,
@@ -232,6 +248,57 @@ async function hydratePollStates(
     });
   }
   return out;
+}
+
+export async function hydratePollForMessage(
+  state: WorkerState,
+  conversationId: string,
+  messageId: string
+): Promise<PollStateDto | null> {
+  state.requireUnlockedSession();
+  const token = await state.ensureFreshAccessToken();
+  const row = await state.postgrest.getMessage(token, messageId);
+  if (row.conversation_id !== conversationId) return null;
+  if (row.is_removed || !row.nonce || !row.ciphertext || !row.signature) return null;
+  const profiles = await ensureProfiles(state, [row.sender_id]);
+  const sender = profiles.get(row.sender_id);
+  const ek = await resolveEpochKey(state, row.conversation_id, row.epoch);
+  if (!sender || !ek) return null;
+
+  let env: Record<string, unknown>;
+  try {
+    env = verifyDecryptMessage(
+      row.conversation_id,
+      row.id,
+      row.epoch,
+      row.nonce,
+      row.ciphertext,
+      row.signature,
+      ek,
+      sender.public_sign_key
+    );
+  } catch {
+    return null;
+  }
+  if (!env.poll || typeof env.poll !== "object") return null;
+  const p = env.poll as {
+    question?: unknown;
+    options?: unknown;
+    allow_multiple?: unknown;
+  };
+  if (typeof p.question !== "string" || !Array.isArray(p.options)) return null;
+  const pollDefs = new Map([
+    [
+      row.id,
+      {
+        question: p.question,
+        options: p.options.map(String),
+        allow_multiple: Boolean(p.allow_multiple),
+      },
+    ],
+  ]);
+  const map = await hydratePollStates(state, conversationId, pollDefs, profiles);
+  return map.get(row.id) ?? null;
 }
 
 export async function hydrateMessages(
@@ -1034,15 +1101,22 @@ export async function handlePollClose(
   state: WorkerState,
   params: { conversationId: string; messageId: string }
 ): Promise<PollStateDto> {
-  const { session } = state.requireUnlockedSession();
+  const { session, ed25519Priv } = state.requireUnlockedSession();
   const token = await state.ensureFreshAccessToken();
   const row = await state.postgrest.getMessage(token, params.messageId);
+  const signature = signPollClose(
+    params.conversationId,
+    params.messageId,
+    session.user_id,
+    row.epoch,
+    ed25519Priv
+  );
   await state.postgrest.insertPollClosure(token, {
     conversation_id: params.conversationId,
     message_id: params.messageId,
     closed_by: session.user_id,
     epoch: row.epoch,
-    signature: new Uint8Array(64),
+    signature,
     closed_at: new Date(state.now()).toISOString(),
   });
   const [updated] = await hydrateMessages(state, [row]);
@@ -1067,6 +1141,71 @@ export async function handleLoadMediaBlob(
 
   const meta = state.mediaMetaCache.get(params.uri);
   if (!meta) {
+    // Support encrypted chat backgrounds: zahoo-media://bg/<cid>/<bg_id>
+    const bgMatch = /^zahoo-media:\/\/bg\/([^/]+)\/([^/]+)$/.exec(params.uri);
+    if (bgMatch) {
+      const [, cid, bgId] = bgMatch;
+      const token = await state.ensureFreshAccessToken();
+      let conv = state.conversationCache.get(cid);
+      if (!conv) {
+        conv = await state.postgrest.getConversationById(token, cid);
+        state.conversationCache.set(cid, conv);
+      }
+      if (
+        !conv.bg_id ||
+        conv.bg_id !== bgId ||
+        !conv.bg_object_path ||
+        !validateBgObjectPath(cid, bgId, conv.bg_object_path) ||
+        conv.bg_epoch === null ||
+        !conv.bg_updated_by ||
+        !conv.bg_nonce ||
+        !conv.bg_ciphertext ||
+        !conv.bg_signature
+      ) {
+        throw new WorkerError(
+          "VERIFICATION_FAILED",
+          "Chat background metadata missing or non-canonical"
+        );
+      }
+      const ek = await resolveEpochKey(state, cid, conv.bg_epoch);
+      const profiles = await ensureProfiles(state, [conv.bg_updated_by]);
+      const updater = profiles.get(conv.bg_updated_by);
+      if (!ek || !updater) {
+        throw new WorkerError("VERIFICATION_FAILED", "Chat background key or signer unavailable");
+      }
+      const ciphertext = await state.storage.downloadStorageObject(
+        token,
+        "chat-media",
+        conv.bg_object_path
+      );
+      let res: { meta: Record<string, unknown>; media_bytes: Uint8Array };
+      try {
+        res = verifyDecryptChatBackground(
+          cid,
+          bgId,
+          conv.bg_updated_by,
+          conv.bg_epoch,
+          conv.bg_nonce,
+          conv.bg_ciphertext,
+          conv.bg_signature,
+          ciphertext,
+          ek,
+          updater.public_sign_key
+        );
+      } catch {
+        throw new WorkerError(
+          "VERIFICATION_FAILED",
+          "Chat background decryption or signature verification failed"
+        );
+      }
+      const mimeType =
+        typeof res.meta.mime_type === "string" && res.meta.mime_type
+          ? res.meta.mime_type
+          : "image/png";
+      state.cacheMediaBytes(params.uri, res.media_bytes, mimeType);
+      return { bytes: new Uint8Array(res.media_bytes), mimeType };
+    }
+
     // Support avatar URIs directly from the avatars bucket.
     const avatarMatch = /^zahoo-media:\/\/avatar\/(.+)$/.exec(params.uri);
     if (avatarMatch) {
@@ -1291,6 +1430,9 @@ export function handlePresenceSetStatus(
   state.myStatusNote = params.statusNote ?? null;
   state.myStatusExpiresAt = params.expiresAt ?? null;
   state.realtime.setLocalPresence(session.user_id, state.myAvailability, state.myStatusNote);
+  void state.sync
+    .projectOpaquePushDnd(state.myAvailability, state.myStatusExpiresAt)
+    .catch(() => {});
   return {
     availability: state.myAvailability,
     status_note: state.myStatusNote,

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import {
   AlertTriangle,
   Clock,
@@ -13,7 +14,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { extractErrorMessage, zahooClient } from "../../lib/client";
+import { extractErrorMessage, isPwaClient, zahooClient } from "../../lib/client";
+import { PushNotificationControl } from "../mobile/PushNotificationControl";
 import { useDialogFocusAndEscape, useEscapeLayer } from "../../hooks/useDialogFocusAndEscape";
 import { ProfileSecurityBackupSection } from "./ProfileSecurityBackupSection";
 import { resolveUserDisplayName } from "../../lib/conversations";
@@ -217,7 +219,7 @@ export function ProfileModal({
 
   return (
     <div
-      className="animate-fade-in fixed top-8 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="animate-fade-in fixed top-[var(--titlebar-h,2rem)] inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={() => {
         if (!recoverySavePending) onClose();
       }}
@@ -228,7 +230,7 @@ export function ProfileModal({
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
-        className="animate-scale-in w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-6 shadow-[var(--shadow-elevated)]"
+        className="animate-scale-in w-full max-w-md max-h-[92dvh] sm:max-h-[90vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[var(--border-elevated)] bg-[var(--bg-surface)] p-5 sm:p-6 pb-safe shadow-[var(--shadow-elevated)]"
       >
         <div className="flex items-center justify-between mb-5">
           <h2 id={titleId} className="text-base font-semibold">Profile &amp; Settings</h2>
@@ -248,7 +250,7 @@ export function ProfileModal({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="flex items-center gap-4">
             {effectiveAvatarUrl ? (
-              <img
+              <ResolvedImage
                 src={effectiveAvatarUrl}
                 alt={displayName}
                 onError={() => setAvatarFailed(true)}
@@ -433,7 +435,7 @@ export function ProfileModal({
                 <div>
                   <h3 className="text-xs font-semibold">Quick Reactions</h3>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Customize the 6 hover reaction shortcuts (stored locally in DPAPI)
+                    Customize the 6 hover reaction shortcuts ({isPwaClient ? "synced end-to-end encrypted" : "stored locally in DPAPI"})
                   </p>
                 </div>
                 <button
@@ -513,98 +515,108 @@ export function ProfileModal({
           )}
         </div>
 
+        {isPwaClient && (
+          <div className="mt-4 pt-4 border-t border-[var(--border-subtle)]">
+            <PushNotificationControl />
+          </div>
+        )}
+
         {desktopPreferences && onUpdateDesktopPreferences && (
           <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold">Notification Privacy</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Controls what Windows desktop alerts show while unfocused
-                </p>
-              </div>
-              <select
-                aria-label="Notification Privacy"
-                value={desktopPreferences.notification_privacy}
-                onChange={(e) =>
-                  void onUpdateDesktopPreferences({
-                    notificationPrivacy: e.target.value as NotificationPrivacyMode,
-                  })
-                }
-                className="ui-input px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="sealed">Sealed</option>
-                <option value="sender_only">Sender Only</option>
-                <option value="full_preview">Full Preview</option>
-              </select>
-            </div>
+            {!isPwaClient && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">Notification Privacy</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Controls what Windows desktop alerts show while unfocused
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Notification Privacy"
+                    value={desktopPreferences.notification_privacy}
+                    onChange={(e) =>
+                      void onUpdateDesktopPreferences({
+                        notificationPrivacy: e.target.value as NotificationPrivacyMode,
+                      })
+                    }
+                    className="ui-input px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    <option value="sealed">Sealed</option>
+                    <option value="sender_only">Sender Only</option>
+                    <option value="full_preview">Full Preview</option>
+                  </select>
+                </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold">Taskbar notification badge</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Choose unread count or a minimal red dot on Windows taskbar
-                </p>
-              </div>
-              <select
-                aria-label="Taskbar notification badge"
-                value={desktopPreferences.taskbar_badge_style ?? "count"}
-                onChange={(e) =>
-                  void onUpdateDesktopPreferences({
-                    taskbarBadgeStyle: e.target.value as TaskbarBadgeStyle,
-                  })
-                }
-                className="ui-input px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="count">Unread count (1–99+)</option>
-                <option value="dot">Simple red dot</option>
-              </select>
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">Taskbar notification badge</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Choose unread count or a minimal red dot on Windows taskbar
+                    </p>
+                  </div>
+                  <select
+                    aria-label="Taskbar notification badge"
+                    value={desktopPreferences.taskbar_badge_style ?? "count"}
+                    onChange={(e) =>
+                      void onUpdateDesktopPreferences({
+                        taskbarBadgeStyle: e.target.value as TaskbarBadgeStyle,
+                      })
+                    }
+                    className="ui-input px-2.5 py-1.5 text-xs font-medium"
+                  >
+                    <option value="count">Unread count (1–99+)</option>
+                    <option value="dot">Simple red dot</option>
+                  </select>
+                </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold">Minimize to system tray on close</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Keep encrypted notifications active when closing the window
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Minimize to system tray on close"
-                aria-checked={desktopPreferences.close_to_tray}
-                onClick={() =>
-                  void onUpdateDesktopPreferences({
-                    closeToTray: !desktopPreferences.close_to_tray,
-                  })
-                }
-                className="ui-switch ui-focus-ring shrink-0"
-              >
-                <span className="ui-switch-thumb" />
-              </button>
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">Minimize to system tray on close</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Keep encrypted notifications active when closing the window
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Minimize to system tray on close"
+                    aria-checked={desktopPreferences.close_to_tray}
+                    onClick={() =>
+                      void onUpdateDesktopPreferences({
+                        closeToTray: !desktopPreferences.close_to_tray,
+                      })
+                    }
+                    className="ui-switch ui-focus-ring shrink-0"
+                  >
+                    <span className="ui-switch-thumb" />
+                  </button>
+                </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold">Lock when Windows locks</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Auto-lock vault on Win+L, user switch, or sleep
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Lock when Windows locks"
-                aria-checked={desktopPreferences.lock_on_windows_lock}
-                onClick={() =>
-                  void onUpdateDesktopPreferences({
-                    lockOnWindowsLock: !desktopPreferences.lock_on_windows_lock,
-                  })
-                }
-                className="ui-switch ui-focus-ring shrink-0"
-              >
-                <span className="ui-switch-thumb" />
-              </button>
-            </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold">Lock when Windows locks</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Auto-lock vault on Win+L, user switch, or sleep
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Lock when Windows locks"
+                    aria-checked={desktopPreferences.lock_on_windows_lock}
+                    onClick={() =>
+                      void onUpdateDesktopPreferences({
+                        lockOnWindowsLock: !desktopPreferences.lock_on_windows_lock,
+                      })
+                    }
+                    className="ui-switch ui-focus-ring shrink-0"
+                  >
+                    <span className="ui-switch-thumb" />
+                  </button>
+                </div>
+              </>
+            )}
 
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -653,28 +665,30 @@ export function ProfileModal({
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-medium">Start Zahoo when Windows signs in</div>
-                <div className="text-xs text-[var(--text-muted)]">
-                  Launch minimized to the system tray at Windows sign-in
+            {!isPwaClient && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium">Start Zahoo when Windows signs in</div>
+                  <div className="text-xs text-[var(--text-muted)]">
+                    Launch minimized to the system tray at Windows sign-in
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Start Zahoo when Windows signs in"
+                  aria-checked={desktopPreferences.launch_at_startup}
+                  onClick={() =>
+                    void onUpdateDesktopPreferences({
+                      launchAtStartup: !desktopPreferences.launch_at_startup,
+                    }).catch((err) => setError(extractErrorMessage(err)))
+                  }
+                  className="ui-switch ui-focus-ring shrink-0"
+                >
+                  <span className="ui-switch-thumb" />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="Start Zahoo when Windows signs in"
-                aria-checked={desktopPreferences.launch_at_startup}
-                onClick={() =>
-                  void onUpdateDesktopPreferences({
-                    launchAtStartup: !desktopPreferences.launch_at_startup,
-                  }).catch((err) => setError(extractErrorMessage(err)))
-                }
-                className="ui-switch ui-focus-ring shrink-0"
-              >
-                <span className="ui-switch-thumb" />
-              </button>
-            </div>
+            )}
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
               <div>
                 <p className="text-xs font-medium text-[var(--text-primary)]">
@@ -850,32 +864,36 @@ export function ProfileModal({
                   What's New
                 </button>
               )}
-              <button
-                type="button"
-                onClick={onCheckUpdate}
-                disabled={
-                  updateStatus.phase === "checking" ||
-                  updateStatus.phase === "downloading" ||
-                  updateStatus.phase === "installing"
-                }
-                className="ui-btn-secondary text-xs"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${
-                    updateStatus.phase === "checking" ? "animate-spin" : ""
-                  }`}
-                />
-                Check for update
-              </button>
-              {updateStatus.phase === "available" && (
-                <button
-                  type="button"
-                  onClick={onInstallUpdate}
-                  className="ui-btn-primary text-xs"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Update
-                </button>
+              {!isPwaClient && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onCheckUpdate}
+                    disabled={
+                      updateStatus.phase === "checking" ||
+                      updateStatus.phase === "downloading" ||
+                      updateStatus.phase === "installing"
+                    }
+                    className="ui-btn-secondary text-xs"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        updateStatus.phase === "checking" ? "animate-spin" : ""
+                      }`}
+                    />
+                    Check for update
+                  </button>
+                  {updateStatus.phase === "available" && (
+                    <button
+                      type="button"
+                      onClick={onInstallUpdate}
+                      className="ui-btn-primary text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Update
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>

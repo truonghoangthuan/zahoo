@@ -294,7 +294,7 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
   const stageBrowserFiles = async (files: File[]): Promise<string[]> => {
     const handles: string[] = [];
     for (const file of files) {
-      const handle = `${PWA_FILE_PREFIX}${crypto.randomUUID()}`;
+      const handle = `${PWA_FILE_PREFIX}${crypto.randomUUID()}/${encodeURIComponent(file.name)}`;
       stagedBrowserFiles.set(handle, file);
       handles.push(handle);
     }
@@ -436,7 +436,16 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
         recoveryKey,
         newPassword,
       }),
-    avatarPreviewFile: (filePath) => rpc<string>("avatar_preview_file", { filePath }),
+    avatarPreviewFile: async (filePath) => {
+      if (filePath.startsWith(PWA_FILE_PREFIX)) {
+        const file = stagedBrowserFiles.get(filePath);
+        if (!file) return "";
+        const buf = await file.arrayBuffer();
+        const mime = file.type || "image/png";
+        return `data:${mime};base64,${uint8ToBase64(buf)}`;
+      }
+      return rpc<string>("avatar_preview_file", { filePath });
+    },
     preferencesGet: () => rpc<DesktopPreferencesDto>("preferences_get"),
     preferencesUpdate: (updateOpts) =>
       rpc<DesktopPreferencesDto>("preferences_update", updateOpts),
@@ -446,8 +455,14 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
       rpc<EmojiPreferencesDto>("conversation_quick_emoji_set", { conversationId, emoji }),
     quickReactionsSet: (emojis) =>
       rpc<EmojiPreferencesDto>("quick_reactions_set", { emojis }),
-    profileUpdate: (displayName, avatarFilePath) =>
-      rpc<UserProfileDto>("profile_update", { displayName, avatarFilePath }),
+    profileUpdate: async (displayName, avatarFilePath) => {
+      const resolved = await resolveAttachmentHandleToPasteId(avatarFilePath);
+      return rpc<UserProfileDto>("profile_update", {
+        displayName,
+        avatarFilePath: resolved.attachmentPath,
+        pastedBlobId: resolved.pastedBlobId ?? null,
+      });
+    },
 
     // Contacts
     contactAddByUsername: (username) =>
@@ -479,11 +494,14 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
         avatarFilePath: avatarFilePath ?? null,
         topic: topic ?? null,
       }),
-    conversationUpdateGroupAvatar: (conversationId, avatarFilePath) =>
-      rpc<ConversationDto>("conversation_update_group_avatar", {
+    conversationUpdateGroupAvatar: async (conversationId, avatarFilePath) => {
+      const resolved = await resolveAttachmentHandleToPasteId(avatarFilePath ?? undefined);
+      return rpc<ConversationDto>("conversation_update_group_avatar", {
         conversationId,
-        avatarFilePath,
-      }),
+        avatarFilePath: resolved.attachmentPath ?? null,
+        pastedBlobId: resolved.pastedBlobId ?? null,
+      });
+    },
     conversationUpdateGroupTopic: (conversationId, topic) =>
       rpc<ConversationDto>("conversation_update_group_topic", {
         conversationId,
@@ -509,11 +527,14 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
         conversationId,
         ttlSeconds,
       }),
-    conversationSetBackground: (conversationId, imageFilePath) =>
-      rpc<ConversationDto>("conversation_set_background", {
+    conversationSetBackground: async (conversationId, imageFilePath) => {
+      const resolved = await resolveAttachmentHandleToPasteId(imageFilePath ?? undefined);
+      return rpc<ConversationDto>("conversation_set_background", {
         conversationId,
-        imageFilePath,
-      }),
+        imageFilePath: resolved.attachmentPath ?? null,
+        pastedBlobId: resolved.pastedBlobId ?? null,
+      });
+    },
 
     // Messages, Polls, Search & Media
     messageLoadInitial: (conversationId, limit = 50) =>
@@ -599,10 +620,72 @@ export function createPwaClient(opts: PwaClientOptions = {}): {
         statusNote: statusNote ?? null,
         expiresAt: expiresAt ?? null,
       }),
-    messageSaveAttachment: (conversationId, messageId) =>
-      rpc<boolean>("message_save_attachment", { conversationId, messageId }),
-    messageCopyImage: (conversationId, messageId) =>
-      rpc<void>("message_copy_image", { conversationId, messageId }),
+    messageSaveAttachment: async (conversationId, messageId) => {
+      const uri = `zahoo-media://chat/${conversationId}/${messageId}`;
+      const loaded = await rpc<{ bytes: Uint8Array; mimeType: string } | null>(
+        "load_media_blob",
+        { uri }
+      );
+      if (!loaded) return false;
+      const mimeType = loaded.mimeType || "application/octet-stream";
+      const ext = mimeType.includes("/") ? mimeType.split("/")[1]?.split(";")[0] || "bin" : "bin";
+      const fileName = `${messageId}.${ext}`;
+      const blob = new Blob([loaded.bytes as BlobPart], { type: mimeType });
+      const file =
+        typeof File === "function" ? new File([blob], fileName, { type: mimeType }) : null;
+
+      const isCoarsePointer =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(pointer: coarse)").matches;
+      const nav = typeof navigator !== "undefined" ? navigator : undefined;
+      if (
+        isCoarsePointer &&
+        file &&
+        typeof nav?.canShare === "function" &&
+        typeof nav?.share === "function" &&
+        nav.canShare({ files: [file] })
+      ) {
+        await nav.share({ files: [file] });
+        return true;
+      }
+
+      if (typeof document !== "undefined" && typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = fileName;
+        anchor.style.display = "none";
+        document.body?.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        return true;
+      }
+      return false;
+    },
+    messageCopyImage: async (conversationId, messageId) => {
+      const uri = `zahoo-media://chat/${conversationId}/${messageId}`;
+      const loaded = await rpc<{ bytes: Uint8Array; mimeType: string } | null>(
+        "load_media_blob",
+        { uri }
+      );
+      if (!loaded) {
+        throw { code: "NOT_FOUND", message: "Image unavailable" };
+      }
+      const ClipboardItemCtor = (globalThis as { ClipboardItem?: typeof ClipboardItem })
+        .ClipboardItem;
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.clipboard?.write ||
+        typeof ClipboardItemCtor !== "function"
+      ) {
+        throw { code: "UNSUPPORTED", message: "Image copy is not supported in this browser" };
+      }
+      const mimeType = loaded.mimeType || "image/png";
+      const blob = new Blob([loaded.bytes as BlobPart], { type: mimeType });
+      await navigator.clipboard.write([new ClipboardItemCtor({ [mimeType]: blob })]);
+    },
     pollCreate: (conversationId, question, options, allowMultiple) =>
       rpc<MessageDto>("poll_create", {
         conversationId,

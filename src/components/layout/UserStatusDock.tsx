@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ResolvedImage } from "../common/ResolvedImage";
 import { Check, Keyboard, Lock, Moon, Sun } from "lucide-react";
 import {
   computeStatusExpiryTimestamp,
@@ -333,7 +334,7 @@ export function UserStatusDock({
           className="ui-focus-ring relative shrink-0 p-1 rounded-full hover:bg-[var(--bg-hover)] transition-colors"
         >
           {user.avatar_url && !avatarFailed ? (
-            <img
+            <ResolvedImage
               src={user.avatar_url}
               alt=""
               decoding="async"
